@@ -276,7 +276,6 @@ final class PulseAudioBackend implements AudioBackend {
     _watchLoop = loop;
     _watchContext = context;
     _watchSubscribing = false;
-    _watchLive = false;
     _watchState =
         NativeCallable<
           Void Function(Pointer<PaContext>, Pointer<Void>)
@@ -405,6 +404,7 @@ final class PulseAudioBackend implements AudioBackend {
       return;
     }
     _serverWatchDirectory = directory.path;
+    var failed = false;
     _serverWatch = directory.watch().listen(
       (_) {
         if (generation != _deviceWatchGeneration) {
@@ -419,10 +419,11 @@ final class PulseAudioBackend implements AudioBackend {
         }
       },
       onError: (Object _) {
+        failed = true;
         _serverWatch = null;
       },
       onDone: () {
-        if (generation == _deviceWatchGeneration) {
+        if (!failed && generation == _deviceWatchGeneration) {
           _armServerWatch(
             generation,
           ); // The directory was removed and made again.
@@ -477,6 +478,7 @@ final class PulseAudioBackend implements AudioBackend {
     final context = _watchContext;
     _watchLoop = nullptr;
     _watchContext = nullptr;
+    _watchLive = false;
     if (loop != nullptr) {
       if (context != nullptr) {
         _async.threadedMainloopLock(loop);
