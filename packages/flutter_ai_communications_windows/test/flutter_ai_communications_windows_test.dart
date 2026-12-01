@@ -458,6 +458,151 @@ void main() {
     expect(tesla.capabilities.formFactor, EndpointFormFactor.car);
   });
 
+  group('Bluetooth identity refresh (#142)', () {
+    test('refresh reads a headset that connected after prepare', () async {
+      var connected = const <BluetoothIdentity>[];
+      var capabilityCalls = 0;
+      final source = Win32BluetoothIdentitySource(
+        isPackaged: () => true,
+        requestCapability: (_) async {
+          capabilityCalls++;
+          return MicrophonePermission.granted;
+        },
+        enumerate: () => connected,
+      );
+      await source.prepare();
+      expect(source.current(), isEmpty);
+
+      connected = const [
+        BluetoothIdentity(name: 'Tesla Model Y', classOfDevice: 0x420),
+      ];
+      await source.refresh();
+
+      expect(source.current().single.name, 'Tesla Model Y');
+      // The Store consent is asked once, never again by a refresh.
+      expect(capabilityCalls, 1);
+    });
+
+    test('a denied consent stays denied: refresh enumerates nothing', () async {
+      var enumerations = 0;
+      final source = Win32BluetoothIdentitySource(
+        isPackaged: () => true,
+        requestCapability: (_) async => MicrophonePermission.denied,
+        enumerate: () {
+          enumerations++;
+          return const [];
+        },
+      );
+      await source.prepare();
+      await source.refresh();
+      expect(source.current(), isEmpty);
+      expect(enumerations, 0);
+    });
+
+    test('a refresh with no prepare asks consent first', () async {
+      var capabilityCalls = 0;
+      final source = Win32BluetoothIdentitySource(
+        isPackaged: () => true,
+        requestCapability: (_) async {
+          capabilityCalls++;
+          return MicrophonePermission.granted;
+        },
+        enumerate: () => const [
+          BluetoothIdentity(name: 'AirPods', classOfDevice: 0x240404),
+        ],
+      );
+      await source.refresh();
+      expect(capabilityCalls, 1);
+      expect(source.current().single.name, 'AirPods');
+    });
+
+    test('an enumerate failure on refresh leaves an empty list, not a throw', () async {
+      var fail = false;
+      final source = Win32BluetoothIdentitySource(
+        isPackaged: () => false,
+        enumerate: () => fail
+            ? throw StateError('radio off')
+            : const [BluetoothIdentity(name: 'AirPods', classOfDevice: 0x240404)],
+      );
+      await source.prepare();
+      fail = true;
+      await source.refresh();
+      expect(source.current(), isEmpty);
+    });
+
+    test('a pushed endpoint change refreshes the identity before the catalog', () async {
+      final backend = _BluetoothBackend();
+      final bluetooth = _ConnectingBluetoothSource();
+      final adapter = FlutterAiCommunicationsWindows(
+        backend: backend,
+        bluetooth: bluetooth,
+      );
+      addTearDown(adapter.stopNative);
+      final seen = <List<Endpoint>>[];
+      final sub = adapter.endpointCatalog.listen(seen.add);
+      addTearDown(sub.cancel);
+      await Future<void>.delayed(Duration.zero);
+      Endpoint tesla() => seen.last.firstWhere((e) => e.id == 'bt-in');
+      expect(tesla().identityHints, isEmpty);
+
+      // The headset connects: the OS pushes an endpoint change.
+      bluetooth.connect(const [
+        BluetoothIdentity(name: 'Tesla Model Y', classOfDevice: 0x420),
+      ]);
+      backend._inner.deviceEvents.add(null);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(tesla().identityHints, ['Tesla Model Y']);
+      expect(tesla().capabilities.formFactor, EndpointFormFactor.car);
+    });
+
+    test('nothing refreshes without an event, and a burst is one refresh and one more', () async {
+      final backend = _BluetoothBackend();
+      final bluetooth = _ConnectingBluetoothSource();
+      final adapter = FlutterAiCommunicationsWindows(
+        backend: backend,
+        bluetooth: bluetooth,
+      );
+      addTearDown(adapter.stopNative);
+      final sub = adapter.endpointCatalog.listen((_) {});
+      addTearDown(sub.cancel);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(bluetooth.refreshes, 0);
+
+      // Five events while the first refresh is still reading: one more refresh,
+      // not five.
+      bluetooth.hold = Completer<void>();
+      for (var i = 0; i < 5; i++) {
+        backend._inner.deviceEvents.add(null);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(bluetooth.refreshes, 1);
+      bluetooth.hold!.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(bluetooth.refreshes, 2);
+    });
+
+    test('a refresh that throws still pushes the catalog', () async {
+      final backend = _BluetoothBackend();
+      final adapter = FlutterAiCommunicationsWindows(
+        backend: backend,
+        bluetooth: _ThrowingBluetoothSource(),
+      );
+      addTearDown(adapter.stopNative);
+      final seen = <List<Endpoint>>[];
+      final sub = adapter.endpointCatalog.listen(seen.add);
+      addTearDown(sub.cancel);
+      await Future<void>.delayed(Duration.zero);
+      final before = seen.length;
+
+      backend._inner.deviceEvents.add(null);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(seen.length, greaterThan(before));
+    });
+  });
+
   test('car Class of Device is a car form factor', () {
     expect(windowsFormFactorFromClassOfDevice(0x420), EndpointFormFactor.car);
   });
@@ -546,6 +691,9 @@ final class _ThrowingBluetoothSource implements BluetoothIdentitySource {
 
   @override
   Future<void> prepare() async => throw StateError('bluetooth unavailable');
+
+  @override
+  Future<void> refresh() async => throw StateError('bluetooth unavailable');
 }
 
 final class _FixedBluetoothSource implements BluetoothIdentitySource {
@@ -558,12 +706,44 @@ final class _FixedBluetoothSource implements BluetoothIdentitySource {
 
   @override
   Future<void> prepare() async {}
+
+  @override
+  Future<void> refresh() async {}
+}
+
+/// A headset that connects later: [current] is empty until [connect], and only a
+/// [refresh] after it reads it.
+final class _ConnectingBluetoothSource implements BluetoothIdentitySource {
+  var _visible = const <BluetoothIdentity>[];
+  var _connected = const <BluetoothIdentity>[];
+  var refreshes = 0;
+
+  /// When set, a refresh waits for it (a slow radio read).
+  Completer<void>? hold;
+
+  void connect(List<BluetoothIdentity> devices) => _connected = devices;
+
+  @override
+  List<BluetoothIdentity> current() => _visible;
+
+  @override
+  Future<void> prepare() async => _visible = _connected;
+
+  @override
+  Future<void> refresh() async {
+    refreshes++;
+    await hold?.future;
+    _visible = _connected;
+  }
 }
 
 final class _BluetoothBackend
     with DeviceWatchSupport
     implements WasapiBackend {
   final _RecordingBackend _inner = _RecordingBackend();
+
+  @override
+  Stream<void> get deviceChanges => _inner.deviceChanges;
 
   @override
   List<Endpoint> enumerate() => [

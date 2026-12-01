@@ -47,6 +47,9 @@ final class FlutterAiCommunicationsWindows
   final WasapiBackend _backend;
   final WindowsMicrophoneConsent _consent;
   final BluetoothIdentitySource _bluetooth;
+  // A burst of endpoint changes is one Bluetooth refresh and one more (#142).
+  var _refreshingBluetooth = false;
+  var _deviceChangedAgain = false;
   final CameraBackend _camera;
   final WindowsCameraConsent _cameraConsent;
   final MethodChannelScreenBackend _screen;
@@ -177,9 +180,35 @@ final class FlutterAiCommunicationsWindows
       return;
     }
     _backend.startDeviceWatch();
-    _catalogWatch = _backend.deviceChanges.listen((_) {
-      _publishCatalog();
-    });
+    _catalogWatch = _backend.deviceChanges.listen((_) => _onDeviceChange());
+  }
+
+  // An endpoint change is also the moment a headset connects: its Bluetooth
+  // identity is read again before the catalog is pushed (#142). A burst of
+  // events is one refresh and one more if another arrived meanwhile.
+  void _onDeviceChange() {
+    if (_refreshingBluetooth) {
+      _deviceChangedAgain = true;
+      return;
+    }
+    _refreshingBluetooth = true;
+    unawaited(_refreshBluetoothThenPublish());
+  }
+
+  Future<void> _refreshBluetoothThenPublish() async {
+    try {
+      do {
+        _deviceChangedAgain = false;
+        try {
+          await _bluetooth.refresh();
+        } on Object catch (error, stack) {
+          _log.fine('Bluetooth identity refresh failed', error, stack);
+        }
+        _publishCatalog();
+      } while (_deviceChangedAgain);
+    } finally {
+      _refreshingBluetooth = false;
+    }
   }
 
   void _maybeStopCatalogWatch() {
