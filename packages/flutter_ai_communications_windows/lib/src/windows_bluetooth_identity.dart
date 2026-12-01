@@ -16,6 +16,11 @@ abstract class BluetoothIdentitySource {
 
   /// Store consent when packaged; unpackaged enumerates with no prompt.
   Future<void> prepare();
+
+  /// Reads the identities again: a headset that connected after [prepare] has
+  /// its alias and Class of Device only after this. The adapter calls it on every
+  /// pushed endpoint change (the connect event), never on a timer (#142).
+  Future<void> refresh();
 }
 
 /// No Bluetooth data. Best-effort WASAPI names only.
@@ -28,6 +33,9 @@ final class EmptyBluetoothIdentitySource implements BluetoothIdentitySource {
 
   @override
   Future<void> prepare() async {}
+
+  @override
+  Future<void> refresh() async {}
 }
 
 /// Creates the Bluetooth identity source for this host.
@@ -59,6 +67,7 @@ final class Win32BluetoothIdentitySource implements BluetoothIdentitySource {
 
   List<BluetoothIdentity> _cache = const [];
   var _prepared = false;
+  var _allowed = false;
 
   @override
   List<BluetoothIdentity> current() => _cache;
@@ -76,6 +85,20 @@ final class Win32BluetoothIdentitySource implements BluetoothIdentitySource {
         return;
       }
     }
+    _allowed = true;
+    _read();
+  }
+
+  @override
+  Future<void> refresh() async {
+    // The consent is asked once, by prepare; a refresh never prompts again.
+    await prepare();
+    if (_allowed) {
+      _read();
+    }
+  }
+
+  void _read() {
     try {
       _cache = _enumerate();
     } on Object catch (error, stack) {
