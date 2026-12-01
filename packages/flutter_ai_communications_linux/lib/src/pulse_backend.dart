@@ -49,6 +49,7 @@ final class PulseAudioBackend implements AudioBackend {
   NativeCallable<Void Function(Pointer<PaContext>, Int32, Pointer<Void>)>?
   _watchSubscribed;
   var _watchSubscribing = false;
+  var _watchLive = false;
   StreamSubscription<FileSystemEvent>? _serverWatch;
   String? _serverWatchDirectory;
   var _serverEventPending = false;
@@ -243,6 +244,7 @@ final class PulseAudioBackend implements AudioBackend {
     }
     _deviceWatching = true;
     final generation = ++_deviceWatchGeneration;
+    _closeDeviceWatch();
     // Armed before the first connect: a daemon that appears from here on is
     // seen, there is no gap between "failed to connect" and "waiting".
     _armServerWatch(generation);
@@ -274,6 +276,7 @@ final class PulseAudioBackend implements AudioBackend {
     _watchLoop = loop;
     _watchContext = context;
     _watchSubscribing = false;
+    _watchLive = false;
     _watchState =
         NativeCallable<
           Void Function(Pointer<PaContext>, Pointer<Void>)
@@ -298,8 +301,13 @@ final class PulseAudioBackend implements AudioBackend {
         NativeCallable<
           Void Function(Pointer<PaContext>, Int32, Pointer<Void>)
         >.listener((Pointer<PaContext> _, int ok, Pointer<Void> userdata) {
-          if (ok == 0 && generation == _deviceWatchGeneration) {
+          if (generation != _deviceWatchGeneration) {
+            return;
+          }
+          if (ok == 0) {
             _deviceWatchFailed(generation);
+          } else {
+            _watchLive = true;
           }
         });
     _async.contextSetStateCallback(
@@ -369,7 +377,7 @@ final class PulseAudioBackend implements AudioBackend {
   /// not running is waited for through the socket directory watch: if it changed
   /// while this attempt ran, try once more now, otherwise the next change does.
   void _deviceWatchFailed(int generation) {
-    final wasLive = _watchSubscribing;
+    final wasLive = _watchLive;
     _closeDeviceWatch();
     if ((wasLive || _serverEventPending) &&
         generation == _deviceWatchGeneration) {
@@ -386,8 +394,9 @@ final class PulseAudioBackend implements AudioBackend {
   ///
   /// libpulse raises no event for a daemon that appears later (`NOFAIL` does
   /// not wait for it either), so the file system is the event source. A TCP
-  /// daemon has no local file, so it gets no reconnect. If inotify itself fails
-  /// (watch limit) the watch ends and the next `startDeviceWatch` starts over.
+  /// daemon, or no known runtime directory, has no local file to watch, so a
+  /// failed connect there is final until `stopDeviceWatch` and `startDeviceWatch`.
+  /// If inotify itself fails (watch limit) there is no reconnect either.
   void _armServerWatch(int generation) {
     unawaited(_serverWatch?.cancel());
     _serverWatch = null;
@@ -411,7 +420,13 @@ final class PulseAudioBackend implements AudioBackend {
       },
       onError: (Object _) {
         _serverWatch = null;
-        _deviceWatching = false;
+      },
+      onDone: () {
+        if (generation == _deviceWatchGeneration) {
+          _armServerWatch(
+            generation,
+          ); // The directory was removed and made again.
+        }
       },
     );
   }
