@@ -9,6 +9,12 @@ Future<ProcessResult> _busctl(List<String> args) =>
 
 void main() {
   test('BlueZ really reports a device identity change', () async {
+    // This renames a real remembered Bluetooth device and puts it back, so it
+    // is opt-in: FAC_LIVE_BLUEZ=1 flutter test test/linux_bluetooth_watch_live_test.dart
+    if (Platform.environment['FAC_LIVE_BLUEZ'] != '1') {
+      markTestSkipped('set FAC_LIVE_BLUEZ=1 to rename a real BlueZ device');
+      return;
+    }
     // A remembered device and a user who may rename it: otherwise skip.
     final tree = await _busctl([
       'tree',
@@ -35,6 +41,19 @@ void main() {
       'Alias',
     ]);
     final original = parseBusctlString(before.stdout.toString());
+    final nameResult = await _busctl([
+      'get-property',
+      'org.bluez',
+      device,
+      'org.bluez.Device1',
+      'Name',
+    ]);
+    final name = parseBusctlString(nameResult.stdout.toString());
+    // Without an alias set BlueZ reports the name (or the address): restore
+    // that as an empty alias, which resets it, not as an alias that sticks.
+    final restoreTo = original == name || original.contains(':')
+        ? ''
+        : original;
     Future<ProcessResult> rename(String alias) => _busctl([
       'set-property',
       'org.bluez',
@@ -44,7 +63,7 @@ void main() {
       's',
       alias,
     ]);
-    addTearDown(() => rename(original));
+    addTearDown(() => rename(restoreTo));
 
     final source = BlueZBluetoothIdentitySource();
     var seen = Completer<void>();
@@ -57,6 +76,9 @@ void main() {
     await source.prepare();
     source.startWatch();
     addTearDown(source.stopWatch);
+    // Starting the watch re-reads once; that one is not the rename.
+    await seen.future;
+    seen = Completer<void>();
     // gdbus takes a moment to subscribe and says nothing when it has, so the
     // rename is repeated until one is seen (a test-only wait; the watch is not).
     var got = false;

@@ -107,7 +107,8 @@ List<int> parseBluezManufacturerCompanyIds(String raw) {
   return ids;
 }
 
-/// Property names whose change alters what we show for a device.
+/// Property names whose change alters what we show for a device. Not
+/// `ManufacturerData`: it changes with every advertisement while scanning.
 const _identityKeys = ['Connected', 'Alias', 'Name', 'Class', 'Paired'];
 
 /// Whether a `gdbus monitor` line from `org.bluez` changes a device identity.
@@ -140,7 +141,7 @@ Stream<String> bluezSignalLines() async* {
   unawaited(process.stderr.drain<void>());
   try {
     yield* process.stdout
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter());
   } finally {
     process.kill();
@@ -165,6 +166,7 @@ final class BlueZBluetoothIdentitySource implements BluetoothIdentitySource {
   StreamSubscription<String>? _watch;
   var _refreshing = false;
   var _dirty = false;
+  var _readTicket = 0;
 
   @override
   List<BluetoothIdentity> current() => _cache;
@@ -193,9 +195,17 @@ final class BlueZBluetoothIdentitySource implements BluetoothIdentitySource {
         }
       },
       onError: (Object error, StackTrace stack) {
-        _log.fine('BlueZ signal watch ended', error, stack);
+        _log.warning('BlueZ signal watch failed', error, stack);
+        _watch = null;
+      },
+      onDone: () {
+        // gdbus ended (it follows a bluetoothd restart itself, so this is rare):
+        // the next startWatch starts it again.
+        _watch = null;
       },
     );
+    // A change made while nobody was watching is not a signal.
+    unawaited(_refresh());
   }
 
   @override
@@ -224,12 +234,18 @@ final class BlueZBluetoothIdentitySource implements BluetoothIdentitySource {
     }
   }
 
+  /// Reads the devices. Only the newest read is kept, so a slow older read
+  /// (the first [prepare]) cannot overwrite a newer one.
   Future<void> _read() async {
+    final ticket = ++_readTicket;
+    var devices = const <BluetoothIdentity>[];
     try {
-      _cache = await _enumerate();
+      devices = await _enumerate();
     } on Object catch (error, stack) {
       _log.fine('BlueZ identity enumerate failed', error, stack);
-      _cache = const [];
+    }
+    if (ticket == _readTicket) {
+      _cache = devices;
     }
   }
 
@@ -260,8 +276,14 @@ Future<List<BluetoothIdentity>> enumerateBluezDevices({
   if (paths.isEmpty) {
     return const [];
   }
-  final devices = await Future.wait(paths.map((path) => _deviceAt(run, path)));
-  return [for (final identity in devices) ?identity];
+  final items = <BluetoothIdentity>[];
+  for (final path in paths) {
+    final identity = await _deviceAt(run, path);
+    if (identity != null) {
+      items.add(identity);
+    }
+  }
+  return items;
 }
 
 /// One device. Each property is its own call: `busctl get-property` fails the
@@ -282,13 +304,16 @@ Future<BluetoothIdentity?> _deviceAt(
     return result.exitCode == 0 ? result.stdout.toString() : '';
   }
 
-  final values = await Future.wait([
-    property('Alias'),
-    property('Name'),
-    property('Address'),
-    property('Class'),
-    property('ManufacturerData'),
-  ]);
+  final values = [
+    for (final name in const [
+      'Alias',
+      'Name',
+      'Address',
+      'Class',
+      'ManufacturerData',
+    ])
+      await property(name),
+  ];
   final alias = parseBusctlString(values[0]);
   final name = parseBusctlString(values[1]);
   final address = parseBusctlString(values[2]);

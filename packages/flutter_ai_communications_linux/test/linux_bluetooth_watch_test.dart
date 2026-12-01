@@ -52,16 +52,19 @@ void main() {
     expect(source.current().single.name, 'Headphones 1');
     source.startWatch();
     addTearDown(source.stopWatch);
+    // Starting the watch re-reads once: a change while nobody watched is no signal.
+    expect(await changes.moveNext(), isTrue);
+    expect(reads, 2);
 
     lines.add(_rssi);
     lines.add(_adapterProperty);
     await Future<void>.delayed(Duration.zero);
-    expect(reads, 1, reason: 'noise does not re-read');
+    expect(reads, 2, reason: 'noise does not re-read');
 
     lines.add(_connected);
     expect(await changes.moveNext(), isTrue);
-    expect(reads, 2);
-    expect(source.current().single.name, 'Headphones 2');
+    expect(reads, 3);
+    expect(source.current().single.name, 'Headphones 3');
   });
 
   test(
