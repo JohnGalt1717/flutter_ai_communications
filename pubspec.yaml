@@ -15,6 +15,7 @@ workspace:
   - packages/flutter_ai_communications_windows
   - packages/flutter_ai_communications_linux
   - packages/flutter_ai_communications_webrtc
+  - packages/flutter_ai_communications_test_support
   - example
 
 dev_dependencies:

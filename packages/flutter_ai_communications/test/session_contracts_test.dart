@@ -47,6 +47,91 @@ void main() {
       expect(platform.selectedCaptureId, 'airpods-in');
     });
 
+    test('a live Session follows the OS default when it moves', () async {
+      platform.publishCatalog([
+        const Endpoint(
+          id: 'usb-in',
+          name: 'USB Headset',
+          routeClass: RouteClass.wired,
+          isCapture: true,
+          pairId: 'usb',
+          osDefault: true,
+        ),
+        const Endpoint(
+          id: 'usb-out',
+          name: 'USB Headset',
+          routeClass: RouteClass.wired,
+          isCapture: false,
+          pairId: 'usb',
+          osDefault: true,
+        ),
+        ...FakeCommunicationsPlatform.defaultCatalog.where(
+          (endpoint) => endpoint.routeClass == RouteClass.speakerphone,
+        ),
+      ]);
+      final session = await ready();
+      expect(session.diagnostics.desired.captureId, 'usb-in');
+      expect(session.diagnostics.desired.renderId, 'usb-out');
+
+      platform.publishDefaultChanged(
+        captureId: 'speaker-in',
+        renderId: 'speaker-out',
+      );
+      await _microtask();
+      expect(session.diagnostics.desired.captureId, 'speaker-in');
+      expect(session.diagnostics.desired.renderId, 'speaker-out');
+      expect(platform.selectedRenderId, 'speaker-out');
+    });
+
+    test(
+      'a failed catalog snapshot is logged and later pushes apply',
+      () async {
+        final records = <LogRecord>[];
+        final logger = Logger.detached('catalog-failure')..level = Level.ALL;
+        final logSub = logger.onRecord.listen(records.add);
+        addTearDown(logSub.cancel);
+        final logged = CommunicationsManager(
+          platform: platform,
+          logger: logger,
+        );
+        platform.catalogSnapshotError = StateError('no catalog');
+        final session = ((await logged.start()) as StartReady).session;
+        await _microtask();
+
+        expect(session.isStopped, isFalse);
+        final warnings = records.where(
+          (record) => record.level == Level.WARNING,
+        );
+        expect(
+          warnings.single.message,
+          'pipeline.catalog result=enumerateFailed',
+        );
+        expect(warnings.single.error, isStateError);
+        expect(session.diagnostics.desired.captureId, 'airpods-in');
+
+        platform.catalogSnapshotError = null;
+        platform.publishCatalog([
+          ...FakeCommunicationsPlatform.defaultCatalog.where(
+            (endpoint) => endpoint.routeClass != RouteClass.bluetooth,
+          ),
+        ]);
+        await _microtask();
+        expect(session.diagnostics.desired.captureId, 'speaker-in');
+        await logged.session?.stop();
+      },
+    );
+
+    test('a route change from the OS is the Observed Pair', () async {
+      final session = await ready();
+      platform.publishRouteChanged(
+        captureId: 'handset-in',
+        renderId: 'handset-out',
+      );
+      await _microtask();
+      expect(session.diagnostics.observed.captureId, 'handset-in');
+      expect(session.diagnostics.observed.renderId, 'handset-out');
+    });
+
     test('host order is resolved top to bottom', () async {
       final session = await ready(
         preference: const SessionPreference(

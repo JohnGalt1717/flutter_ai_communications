@@ -68,7 +68,10 @@ final class Session {
       _onHostCoverage,
       onError: _coverageController.addError,
     );
-    _catalogSub = platform.endpointCatalog.listen(_onCatalog);
+    _catalogSub = platform.endpointCatalog.listen(
+      _onCatalog,
+      onError: _onCatalogError,
+    );
     _cameraCatalogSub = platform.cameraCatalog.listen(
       _onCameraCatalog,
       onError: (_) {},
@@ -174,6 +177,7 @@ final class Session {
   var _lifecycle = SessionLifecycle.starting;
   SessionStatus _status = const SessionStatus.starting();
   List<Endpoint> _catalog;
+  var _awaitingCatalogReplay = true;
   Coverage _hostCoverage = const Coverage.ok();
   Coverage _pathCoverage = const Coverage.ok();
   var _captureFrameCount = 0;
@@ -1456,7 +1460,25 @@ final class Session {
     _cameraId = nextId;
   }
 
+  /// A failed first enumerate is an error event (ADR-0034). The Session keeps
+  /// the catalog it has and applies the next push.
+  void _onCatalogError(Object error, StackTrace stack) {
+    _awaitingCatalogReplay = false;
+    _logger.warning(
+      PipelineLog.line(PipelineLog.catalog, {'result': 'enumerateFailed'}),
+      error,
+      stack,
+    );
+  }
+
   void _onCatalog(List<Endpoint> catalog) {
+    // The Endpoint catalog replays the current catalog first (ADR-0034). That
+    // replay is the catalog this Session started with, so it resolves nothing.
+    final replayOfStartCatalog = _awaitingCatalogReplay;
+    _awaitingCatalogReplay = false;
+    if (replayOfStartCatalog && listEquals(catalog, _catalog)) {
+      return;
+    }
     final capabilities = _byId(_desired.captureId)?.capabilities;
     _catalog = List<Endpoint>.of(catalog);
     if (_byId(_desired.captureId)?.capabilities != capabilities) {

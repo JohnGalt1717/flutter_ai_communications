@@ -103,7 +103,8 @@ final class FlutterAiCommunicationsWeb extends FlutterAiCommunicationsPlatform {
       List<Endpoint>.of(_endpoints);
 
   @override
-  Stream<List<Endpoint>> get endpointCatalog => _catalog.stream;
+  Stream<List<Endpoint>> get endpointCatalog =>
+      replayEndpointCatalog(_catalog.stream, enumerateEndpoints);
 
   @override
   Stream<List<CameraEndpoint>> get cameraCatalog async* {
