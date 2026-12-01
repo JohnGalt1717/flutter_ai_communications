@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_ai_communications/flutter_ai_communications.dart';
 import 'package:flutter_ai_communications_example/host_preference_store.dart';
@@ -355,5 +357,45 @@ void main() {
     expect(platform.startNativeCalls, starts);
     expect(session.diagnostics.desired.renderId, isNot(current));
     expect(session.diagnostics.preferenceControlled, isTrue);
+
+    final frames = session.diagnostics.captureFrameCount;
+    platform.feedCapture(Uint8List(960));
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(session.diagnostics.captureFrameCount, frames + 1);
+  });
+
+  testWidgets('editor Apply keeps an Explicit pick on the live lobby Session', (
+    tester,
+  ) async {
+    await pumpHarness(tester);
+    tester.view.physicalSize = const Size(800, 12000);
+    await tester.pump(const Duration(milliseconds: 1));
+    final session = manager.session!;
+    await session.select(captureId: 'speaker-in');
+    await tester.pump();
+    final render = session.diagnostics.desired.renderId;
+    expect(session.selectedCaptureId, 'speaker-in');
+    expect(session.diagnostics.preferenceControlled, isFalse);
+
+    await tester.ensureVisible(
+      find.byKey(const Key('pref-row-enable-airpods-out')),
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('pref-row-enable-airpods-out')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('pref-apply')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+
+    expect(
+      store.endpoints.entries.any(
+        (entry) => entry.renderId == 'airpods-out' && !entry.enabled,
+      ),
+      isTrue,
+    );
+    expect(manager.session, same(session));
+    expect(session.selectedCaptureId, 'speaker-in');
+    expect(session.diagnostics.desired.renderId, render);
+    expect(session.diagnostics.preferenceControlled, isFalse);
   });
 }

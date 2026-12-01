@@ -1016,6 +1016,102 @@ void main() {
         await logSub.cancel();
       },
     );
+
+    test('a failed route change on a live bind is retried', () async {
+      Session.convergenceDeadline = const Duration(milliseconds: 300);
+      final session = await speakerSession();
+      platform.publishCatalog([...platform.catalog, ...usb]);
+      await _microtask();
+      platform.selectEndpointsError = StateError('route failed');
+
+      await manager.bindPreference(usbFirst);
+      await _microtask();
+      expect(session.diagnostics.observedMatchesDesired, isFalse);
+      platform.selectEndpointsError = null;
+
+      await _waitUntil(
+        () => session.diagnostics.observedMatchesDesired,
+        description: 'the failed bind is retried by convergence',
+      );
+      expect(platform.selectedCaptureId, 'usb-in');
+      expect(platform.selectedRenderId, 'usb-out');
+      expect(session.status.code, isNot(SessionStatusCode.routeMismatch));
+    });
+
+    test(
+      'a failed route change at resume is logged, published, and retried',
+      () async {
+        Session.convergenceDeadline = const Duration(milliseconds: 300);
+        final session = await speakerSession();
+        platform.publishCatalog([...platform.catalog, ...usb]);
+        await _microtask();
+        await session.pause();
+        await manager.bindPreference(usbFirst);
+        await _microtask();
+        expect(session.status.code, SessionStatusCode.paused);
+        platform.selectEndpointsError = StateError('route failed');
+
+        await session.resume();
+        await _microtask();
+
+        expect(session.isPaused, isFalse);
+        expect(session.status.code, isNot(SessionStatusCode.paused));
+        expect(session.diagnostics.observedMatchesDesired, isFalse);
+        platform.selectEndpointsError = null;
+        await _waitUntil(
+          () => session.diagnostics.observedMatchesDesired,
+          description: 'the failed resume apply is retried by convergence',
+        );
+        expect(platform.selectedCaptureId, 'usb-in');
+      },
+    );
+
+    test(
+      'a paused catalog change updates Desired and applies at resume',
+      () async {
+        await manager.bindPreference(usbFirst);
+        final session = await ready();
+        expect(session.diagnostics.desired.captureId, 'speaker-in');
+        await session.pause();
+        final selects = platform.selectEndpointsCalls;
+
+        platform.publishCatalog([...platform.catalog, ...usb]);
+        await _microtask();
+
+        expect(session.diagnostics.desired.captureId, 'usb-in');
+        expect(platform.selectEndpointsCalls, selects);
+        expect(session.status.code, SessionStatusCode.paused);
+
+        await session.resume();
+        await _microtask();
+
+        expect(platform.selectedCaptureId, 'usb-in');
+        expect(platform.selectedRenderId, 'usb-out');
+        expect(session.diagnostics.observedMatchesDesired, isTrue);
+      },
+    );
+
+    test('a paused select updates Desired and applies at resume', () async {
+      final session = await speakerSession();
+      platform.publishCatalog([...platform.catalog, ...usb]);
+      await _microtask();
+      await session.pause();
+      final selects = platform.selectEndpointsCalls;
+
+      await session.select(captureId: 'usb-in', renderId: 'usb-out');
+
+      expect(session.diagnostics.desired.captureId, 'usb-in');
+      expect(session.diagnostics.preferenceControlled, isFalse);
+      expect(platform.selectEndpointsCalls, selects);
+      expect(session.status.code, SessionStatusCode.paused);
+
+      await session.resume();
+      await _microtask();
+
+      expect(platform.selectedCaptureId, 'usb-in');
+      expect(platform.selectedRenderId, 'usb-out');
+      expect(session.diagnostics.observedMatchesDesired, isTrue);
+    });
   });
 
   group('directed Sessions', () {

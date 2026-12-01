@@ -111,13 +111,15 @@ Keys on `example/lib/main.dart` and `preference_editor.dart`:
 
 ### Apply on a live Session
 
-1. In the lobby (or a meeting), edit the draft so a connected headset's render
-   row is first. Tap `pref-apply`. Status `preference-bound`.
-2. The same Session keeps running: `lobby` (or `meeting`) stays mounted and the
-   Capture stream keeps emitting. `desired-render` is the headset and
-   `preference-controlled` stays `true`.
+1. In the lobby (or a meeting), change the draft so a different render row
+   wins (`pref-row-enable-<renderId>` on the active row, or `pref-row-up-<id>`
+   for a connected headset). Tap `pref-apply`. Status `preference-bound`.
+2. The same Session keeps running: `desired-render` follows the new order,
+   `preference-controlled` stays `true`, and the Capture stream keeps
+   emitting. The widget test proves the disabled-row case on the fake; a
+   newly connected headset needs a device run.
 3. After an Explicit pick (`endpoint-<id>`), `pref-apply` does not move the
-   route: `preference-controlled` stays `false`.
+   route: `preference-controlled` stays `false` (widget test).
 
 ### Unplug fallback (desktop, human)
 

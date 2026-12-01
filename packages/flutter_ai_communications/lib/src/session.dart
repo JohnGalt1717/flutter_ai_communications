@@ -1084,6 +1084,9 @@ final class Session {
           stack,
         );
         _publishStatus(_computeStatus());
+        if (!diagnostics.observedMatchesDesired && _hasObservedRoute) {
+          _scheduleConvergence();
+        }
       }
     });
   }
@@ -1887,11 +1890,22 @@ final class Session {
       'attempt': _convergenceAttempts,
       'maxAttempts': maxConvergenceAttempts,
     });
-    await _platform.selectEndpoints(
-      captureId: direction.hasCapture ? _applied.captureId : null,
-      renderId: direction.hasPlayback ? _applied.renderId : null,
-    );
-    _adoptNativeFormats(_platform.lastNativeFormats);
+    try {
+      await _platform.selectEndpoints(
+        captureId: direction.hasCapture ? _applied.captureId : null,
+        renderId: direction.hasPlayback ? _applied.renderId : null,
+      );
+      _adoptNativeFormats(_platform.lastNativeFormats);
+    } on Object catch (error, stack) {
+      _logger.warning(
+        PipelineLog.line(PipelineLog.applied, {
+          'result': 'selectFailed',
+          'attempt': _convergenceAttempts,
+        }),
+        error,
+        stack,
+      );
+    }
     _publishStatus(_computeStatus());
     if (!diagnostics.observedMatchesDesired) {
       _scheduleConvergence();
