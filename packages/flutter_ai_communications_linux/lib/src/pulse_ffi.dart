@@ -5,12 +5,6 @@ import 'package:ffi/ffi.dart';
 /// PCM16 LE.
 const paSampleS16le = 3;
 
-/// Playback stream.
-const paStreamPlayback = 1;
-
-/// Capture stream.
-const paStreamRecord = 2;
-
 /// Context is ready.
 const paContextReady = 4;
 
@@ -32,7 +26,28 @@ const paOperationDone = 1;
 /// Operation cancelled (`PA_OPERATION_CANCELLED`).
 const paOperationCancelled = 2;
 
-/// Pulse sample spec used by `pa_simple_new`.
+/// Stream failed (`PA_STREAM_FAILED`).
+const paStreamFailed = 3;
+
+/// Stream terminated (`PA_STREAM_TERMINATED`).
+const paStreamTerminated = 4;
+
+/// `PA_STREAM_ADJUST_LATENCY`: the device latency follows the buffer asked for.
+const paStreamAdjustLatency = 0x2000;
+
+/// `PA_SEEK_RELATIVE`: a write appends to what is queued.
+const paSeekRelative = 0;
+
+/// `(uint32_t) -1`: let the daemon choose a buffer metric.
+const paBufferDefault = 0xffffffff;
+
+/// Pulse `pa_stream_notify_cb_t`.
+typedef PaStreamNotify = Void Function(Pointer<PaStream>, Pointer<Void>);
+
+/// Pulse `pa_stream_request_cb_t`: bytes readable or writable now.
+typedef PaStreamRequest = Void Function(Pointer<PaStream>, Size, Pointer<Void>);
+
+/// Pulse `pa_sample_spec`.
 final class PaSampleSpec extends Struct {
   @Int()
   external int format;
@@ -118,9 +133,6 @@ final class PaNamedDevice extends Struct {
   external int card;
 }
 
-/// Opaque Pulse objects.
-final class PaSimple extends Opaque {}
-
 /// Opaque Pulse mainloop.
 final class PaMainloop extends Opaque {}
 
@@ -138,6 +150,27 @@ final class PaOperation extends Opaque {}
 
 /// Opaque Pulse property list.
 final class PaProplist extends Opaque {}
+
+/// Opaque Pulse stream.
+final class PaStream extends Opaque {}
+
+/// Pulse `pa_buffer_attr`.
+final class PaBufferAttr extends Struct {
+  @Uint32()
+  external int maxlength;
+
+  @Uint32()
+  external int tlength;
+
+  @Uint32()
+  external int prebuf;
+
+  @Uint32()
+  external int minreq;
+
+  @Uint32()
+  external int fragsize;
+}
 
 /// Reads `proplist` from a `pa_source_info` / `pa_sink_info` pointer.
 ///
@@ -160,144 +193,6 @@ int pulseCard(Pointer<PaNamedDevice> info) {
     return 0xffffffff;
   }
   return info.ref.card;
-}
-
-/// libpulse-simple bindings.
-final class PulseSimple {
-  /// Opens `libpulse-simple.so.0`.
-  PulseSimple(DynamicLibrary lib)
-    : _new = lib
-          .lookupFunction<
-            Pointer<PaSimple> Function(
-              Pointer<Char>,
-              Pointer<Char>,
-              Int32,
-              Pointer<Char>,
-              Pointer<Char>,
-              Pointer<PaSampleSpec>,
-              Pointer<Void>,
-              Pointer<Void>,
-              Pointer<Int32>,
-            ),
-            Pointer<PaSimple> Function(
-              Pointer<Char>,
-              Pointer<Char>,
-              int,
-              Pointer<Char>,
-              Pointer<Char>,
-              Pointer<PaSampleSpec>,
-              Pointer<Void>,
-              Pointer<Void>,
-              Pointer<Int32>,
-            )
-          >('pa_simple_new'),
-      _free = lib
-          .lookupFunction<
-            Void Function(Pointer<PaSimple>),
-            void Function(Pointer<PaSimple>)
-          >('pa_simple_free'),
-      _read = lib
-          .lookupFunction<
-            Int32 Function(
-              Pointer<PaSimple>,
-              Pointer<Void>,
-              Size,
-              Pointer<Int32>,
-            ),
-            int Function(Pointer<PaSimple>, Pointer<Void>, int, Pointer<Int32>)
-          >('pa_simple_read'),
-      _write = lib
-          .lookupFunction<
-            Int32 Function(
-              Pointer<PaSimple>,
-              Pointer<Void>,
-              Size,
-              Pointer<Int32>,
-            ),
-            int Function(Pointer<PaSimple>, Pointer<Void>, int, Pointer<Int32>)
-          >('pa_simple_write'),
-      _flush = lib
-          .lookupFunction<
-            Int32 Function(Pointer<PaSimple>, Pointer<Int32>),
-            int Function(Pointer<PaSimple>, Pointer<Int32>)
-          >('pa_simple_flush');
-
-  final Pointer<PaSimple> Function(
-    Pointer<Char>,
-    Pointer<Char>,
-    int,
-    Pointer<Char>,
-    Pointer<Char>,
-    Pointer<PaSampleSpec>,
-    Pointer<Void>,
-    Pointer<Void>,
-    Pointer<Int32>,
-  )
-  _new;
-  final void Function(Pointer<PaSimple>) _free;
-  final int Function(Pointer<PaSimple>, Pointer<Void>, int, Pointer<Int32>)
-  _read;
-  final int Function(Pointer<PaSimple>, Pointer<Void>, int, Pointer<Int32>)
-  _write;
-  final int Function(Pointer<PaSimple>, Pointer<Int32>) _flush;
-
-  /// Opens a simple stream.
-  Pointer<PaSimple> open({
-    required int direction,
-    String? device,
-    required Pointer<PaSampleSpec> spec,
-    String? streamName,
-  }) {
-    final name = 'flutter_ai_communications'.toNativeUtf8();
-    final stream =
-        (streamName ?? (direction == paStreamRecord ? 'capture' : 'render'))
-            .toNativeUtf8();
-    final devicePtr = device?.toNativeUtf8();
-    final error = calloc<Int32>();
-    try {
-      return _new(
-        nullptr,
-        name.cast(),
-        direction,
-        devicePtr?.cast() ?? nullptr,
-        stream.cast(),
-        spec,
-        nullptr,
-        nullptr,
-        error,
-      );
-    } finally {
-      malloc.free(name);
-      malloc.free(stream);
-      if (devicePtr != null) {
-        malloc.free(devicePtr);
-      }
-      calloc.free(error);
-    }
-  }
-
-  /// Closes [stream].
-  void freeStream(Pointer<PaSimple> stream) => _free(stream);
-
-  /// Blocking capture.
-  int read(
-    Pointer<PaSimple> stream,
-    Pointer<Void> data,
-    int bytes,
-    Pointer<Int32> error,
-  ) => _read(stream, data, bytes, error);
-
-  /// Blocking playback.
-  int write(
-    Pointer<PaSimple> stream,
-    Pointer<Void> data,
-    int bytes,
-    Pointer<Int32> error,
-  ) => _write(stream, data, bytes, error);
-
-  /// Drops queued playback.
-  int flush(Pointer<PaSimple> stream, Pointer<Int32> error) =>
-      _flush(stream, error);
 }
 
 /// libpulse catalog bindings.
@@ -590,6 +485,169 @@ final class PulseAsync {
               Pointer<Void>,
             )
           >('pa_context_subscribe'),
+      contextErrno = lib
+          .lookupFunction<
+            Int32 Function(Pointer<PaContext>),
+            int Function(Pointer<PaContext>)
+          >('pa_context_errno'),
+      _strerror = lib
+          .lookupFunction<
+            Pointer<Char> Function(Int32),
+            Pointer<Char> Function(int)
+          >('pa_strerror'),
+      streamNew = lib
+          .lookupFunction<
+            Pointer<PaStream> Function(
+              Pointer<PaContext>,
+              Pointer<Char>,
+              Pointer<PaSampleSpec>,
+              Pointer<Void>,
+            ),
+            Pointer<PaStream> Function(
+              Pointer<PaContext>,
+              Pointer<Char>,
+              Pointer<PaSampleSpec>,
+              Pointer<Void>,
+            )
+          >('pa_stream_new'),
+      streamConnectRecord = lib
+          .lookupFunction<
+            Int32 Function(
+              Pointer<PaStream>,
+              Pointer<Char>,
+              Pointer<PaBufferAttr>,
+              Uint32,
+            ),
+            int Function(
+              Pointer<PaStream>,
+              Pointer<Char>,
+              Pointer<PaBufferAttr>,
+              int,
+            )
+          >('pa_stream_connect_record'),
+      streamConnectPlayback = lib
+          .lookupFunction<
+            Int32 Function(
+              Pointer<PaStream>,
+              Pointer<Char>,
+              Pointer<PaBufferAttr>,
+              Uint32,
+              Pointer<Void>,
+              Pointer<PaStream>,
+            ),
+            int Function(
+              Pointer<PaStream>,
+              Pointer<Char>,
+              Pointer<PaBufferAttr>,
+              int,
+              Pointer<Void>,
+              Pointer<PaStream>,
+            )
+          >('pa_stream_connect_playback'),
+      streamUnref = lib
+          .lookupFunction<
+            Void Function(Pointer<PaStream>),
+            void Function(Pointer<PaStream>)
+          >('pa_stream_unref'),
+      streamGetState = lib
+          .lookupFunction<
+            Int32 Function(Pointer<PaStream>),
+            int Function(Pointer<PaStream>)
+          >('pa_stream_get_state'),
+      streamSetStateCallback = lib
+          .lookupFunction<
+            Void Function(
+              Pointer<PaStream>,
+              Pointer<NativeFunction<PaStreamNotify>>,
+              Pointer<Void>,
+            ),
+            void Function(
+              Pointer<PaStream>,
+              Pointer<NativeFunction<PaStreamNotify>>,
+              Pointer<Void>,
+            )
+          >('pa_stream_set_state_callback'),
+      streamSetReadCallback = lib
+          .lookupFunction<
+            Void Function(
+              Pointer<PaStream>,
+              Pointer<NativeFunction<PaStreamRequest>>,
+              Pointer<Void>,
+            ),
+            void Function(
+              Pointer<PaStream>,
+              Pointer<NativeFunction<PaStreamRequest>>,
+              Pointer<Void>,
+            )
+          >('pa_stream_set_read_callback'),
+      streamSetWriteCallback = lib
+          .lookupFunction<
+            Void Function(
+              Pointer<PaStream>,
+              Pointer<NativeFunction<PaStreamRequest>>,
+              Pointer<Void>,
+            ),
+            void Function(
+              Pointer<PaStream>,
+              Pointer<NativeFunction<PaStreamRequest>>,
+              Pointer<Void>,
+            )
+          >('pa_stream_set_write_callback'),
+      streamPeek = lib
+          .lookupFunction<
+            Int32 Function(
+              Pointer<PaStream>,
+              Pointer<Pointer<Void>>,
+              Pointer<Size>,
+            ),
+            int Function(
+              Pointer<PaStream>,
+              Pointer<Pointer<Void>>,
+              Pointer<Size>,
+            )
+          >('pa_stream_peek'),
+      streamDrop = lib
+          .lookupFunction<
+            Int32 Function(Pointer<PaStream>),
+            int Function(Pointer<PaStream>)
+          >('pa_stream_drop'),
+      streamWritableSize = lib
+          .lookupFunction<
+            Size Function(Pointer<PaStream>),
+            int Function(Pointer<PaStream>)
+          >('pa_stream_writable_size'),
+      streamWrite = lib
+          .lookupFunction<
+            Int32 Function(
+              Pointer<PaStream>,
+              Pointer<Void>,
+              Size,
+              Pointer<Void>,
+              Int64,
+              Int32,
+            ),
+            int Function(
+              Pointer<PaStream>,
+              Pointer<Void>,
+              int,
+              Pointer<Void>,
+              int,
+              int,
+            )
+          >('pa_stream_write'),
+      streamFlush = lib
+          .lookupFunction<
+            Pointer<PaOperation> Function(
+              Pointer<PaStream>,
+              Pointer<Void>,
+              Pointer<Void>,
+            ),
+            Pointer<PaOperation> Function(
+              Pointer<PaStream>,
+              Pointer<Void>,
+              Pointer<Void>,
+            )
+          >('pa_stream_flush'),
       _proplistGets = lib
           .lookupFunction<
             Pointer<Char> Function(Pointer<PaProplist>, Pointer<Char>),
@@ -751,6 +809,102 @@ final class PulseAsync {
     Pointer<Void>,
   )
   contextSubscribe;
+
+  /// Last error of a context.
+  final int Function(Pointer<PaContext>) contextErrno;
+
+  final Pointer<Char> Function(int) _strerror;
+
+  /// Text of a Pulse error number.
+  String strerror(int error) => pulseString(_strerror(error)) ?? '$error';
+
+  /// Creates a stream; a null channel map is the default for the spec.
+  final Pointer<PaStream> Function(
+    Pointer<PaContext>,
+    Pointer<Char>,
+    Pointer<PaSampleSpec>,
+    Pointer<Void>,
+  )
+  streamNew;
+
+  /// Connects a record stream to a source (null is the default source).
+  final int Function(
+    Pointer<PaStream>,
+    Pointer<Char>,
+    Pointer<PaBufferAttr>,
+    int,
+  )
+  streamConnectRecord;
+
+  /// Connects a playback stream to a sink (null is the default sink).
+  final int Function(
+    Pointer<PaStream>,
+    Pointer<Char>,
+    Pointer<PaBufferAttr>,
+    int,
+    Pointer<Void>,
+    Pointer<PaStream>,
+  )
+  streamConnectPlayback;
+
+  /// Releases a stream.
+  final void Function(Pointer<PaStream>) streamUnref;
+
+  /// Stream state.
+  final int Function(Pointer<PaStream>) streamGetState;
+
+  /// Sets the stream state callback.
+  final void Function(
+    Pointer<PaStream>,
+    Pointer<NativeFunction<PaStreamNotify>>,
+    Pointer<Void>,
+  )
+  streamSetStateCallback;
+
+  /// Sets the callback for data ready to read.
+  final void Function(
+    Pointer<PaStream>,
+    Pointer<NativeFunction<PaStreamRequest>>,
+    Pointer<Void>,
+  )
+  streamSetReadCallback;
+
+  /// Sets the callback for room to write.
+  final void Function(
+    Pointer<PaStream>,
+    Pointer<NativeFunction<PaStreamRequest>>,
+    Pointer<Void>,
+  )
+  streamSetWriteCallback;
+
+  /// Next captured fragment without copying; a null data pointer is a hole.
+  final int Function(Pointer<PaStream>, Pointer<Pointer<Void>>, Pointer<Size>)
+  streamPeek;
+
+  /// Drops the fragment [streamPeek] returned.
+  final int Function(Pointer<PaStream>) streamDrop;
+
+  /// Bytes the daemon accepts now; `(size_t) -1` (read as -1) on error.
+  final int Function(Pointer<PaStream>) streamWritableSize;
+
+  /// Queues playback. A null free callback makes Pulse copy the data.
+  final int Function(
+    Pointer<PaStream>,
+    Pointer<Void>,
+    int,
+    Pointer<Void>,
+    int,
+    int,
+  )
+  streamWrite;
+
+  /// Drops queued playback on the daemon.
+  final Pointer<PaOperation> Function(
+    Pointer<PaStream>,
+    Pointer<Void>,
+    Pointer<Void>,
+  )
+  streamFlush;
 
   final Pointer<Char> Function(Pointer<PaProplist>, Pointer<Char>)
   _proplistGets;
