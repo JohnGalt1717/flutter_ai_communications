@@ -129,7 +129,7 @@ final class Session {
   final BargeIn _bargeIn;
   final EchoGuard _echo;
   final PlaybackTimeline _playback;
-  final EndpointPreference _endpoints;
+  EndpointPreference _endpoints;
   final StreamController<Uint8List> _captureController;
   final StreamController<IsolationEvent> _isolationController;
   final StreamController<Coverage> _coverageController;
@@ -1045,6 +1045,33 @@ final class Session {
           unusableCombinations: _unusableCombinations,
         ),
         cause: 'explicit',
+      );
+    });
+  }
+
+  /// Hands the live Session the host's changed saved order and re-resolves the
+  /// route at once. Does not stop, restart, or reset the Session or its
+  /// streams.
+  ///
+  /// A user's Explicit pick still wins until the rules in [select] expire it.
+  /// An unchanged order resolves to the same Desired Pair and applies nothing.
+  Future<void> _followBoundPreference(EndpointPreference endpoints) {
+    return _enqueue(() async {
+      if (_stopped) {
+        return;
+      }
+      _endpoints = endpoints;
+      await _applyResolution(
+        _resolver.resolve(
+          catalog: _catalog,
+          preference: _endpoints,
+          requireCapture: direction.hasCapture,
+          requireRender: direction.hasPlayback,
+          explicitCaptureId: _explicitCaptureId,
+          explicitRenderId: _explicitRenderId,
+          unusableCombinations: _unusableCombinations,
+        ),
+        cause: 'preference',
       );
     });
   }

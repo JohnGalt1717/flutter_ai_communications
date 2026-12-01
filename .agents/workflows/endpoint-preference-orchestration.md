@@ -32,7 +32,7 @@ and the permutation matrix.
 | Use current (Explicit both) blocks Brio return | yes (override flags) | yes | `pref-use-current` | no | **yes — desktop** |
 | Unusable combo walks next capture then next row | yes | preference walk downward | n/a | OS mismatch existing | no |
 | New Session ignores prior Explicit | n/a | yes | Leave + Enter lobby | native-orchestration_test | no |
-| bindPreference ends Session | n/a | yes | `pref-apply` | no | no |
+| bindPreference re-resolves the live Session without stopping it | n/a | yes | `pref-apply` | no | no |
 | Catalog grouping complete vs unpaired | `EndpointCatalogGroups` | n/a | editor rows | n/a | n/a |
 
 Catalog updates are OS device notifications on every head (iOS route
@@ -90,7 +90,7 @@ Keys on `example/lib/main.dart` and `preference_editor.dart`:
 | `pref-capture-<renderId>-<captureId>` | Toggle that capture on that render row |
 | `pref-row-enable-<renderId>` | Enable/disable the row |
 | `pref-row-up-<renderId>` / `pref-row-down-<renderId>` | Reorder draft |
-| `pref-apply` | `bindPreference` (ends a live Session) |
+| `pref-apply` | `bindPreference` (re-resolves a live Session; does not stop it) |
 | `pref-reset` | Empty draft (platform default) |
 | `pref-use-current` | Explicit both current ids |
 | `pref-bound-count` | Draft row count |

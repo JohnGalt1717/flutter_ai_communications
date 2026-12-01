@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_ai_communications/flutter_ai_communications.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 
 void main() {
   late FakeCommunicationsPlatform platform;
@@ -600,25 +601,194 @@ void main() {
       },
     );
 
+    test('bindPreference supplies the next start', () async {
+      final first = await ready();
+      await first.stop();
+      await manager.bindPreference(_handsetFirst);
+      final next = await ready();
+      expect(next.diagnostics.desired.captureId, 'handset-in');
+    });
+  });
+
+  group('live Endpoint preference', () {
+    const usb = [
+      Endpoint(
+        id: 'usb-in',
+        name: 'USB Headset',
+        routeClass: RouteClass.wired,
+        isCapture: true,
+        pairId: 'usb',
+      ),
+      Endpoint(
+        id: 'usb-out',
+        name: 'USB Headset',
+        routeClass: RouteClass.wired,
+        isCapture: false,
+        pairId: 'usb',
+      ),
+    ];
+    const usbFirst = EndpointPreference(
+      entries: [
+        EndpointPreferenceEntry(
+          renderId: 'usb-out',
+          captures: [EndpointPreferenceCapture(id: 'usb-in')],
+        ),
+        EndpointPreferenceEntry(
+          renderId: 'speaker-out',
+          captures: [EndpointPreferenceCapture(id: 'speaker-in')],
+        ),
+      ],
+    );
+    const speakerOnly = EndpointPreference(
+      entries: [
+        EndpointPreferenceEntry(
+          renderId: 'speaker-out',
+          captures: [EndpointPreferenceCapture(id: 'speaker-in')],
+        ),
+      ],
+    );
+
+    Future<Session> speakerSession() async {
+      await manager.bindPreference(speakerOnly);
+      final session = await ready();
+      expect(session.diagnostics.desired.captureId, 'speaker-in');
+      return session;
+    }
+
     test(
-      'bindPreference ends the live Session and supplies the next start',
+      'a new first device becomes the route of the running Session',
       () async {
-        await ready();
-        await manager.bindPreference(
-          const EndpointPreference(
-            entries: [
-              EndpointPreferenceEntry(
-                renderId: 'handset-out',
-                captures: [EndpointPreferenceCapture(id: 'handset-in')],
-              ),
-            ],
-          ),
+        final session = await speakerSession();
+        final frames = <Uint8List>[];
+        final sub = session.capture.listen(frames.add);
+        platform.feedCapture(_voiceFrame());
+        await _microtask();
+        final statuses = <SessionStatus>[];
+        final statusSub = session.statuses.listen(statuses.add);
+        final starts = platform.startNativeCalls;
+        final resets = platform.resetNativeCalls;
+        final generation = session.diagnostics.selectionGeneration;
+        platform.publishCatalog([...platform.catalog, ...usb]);
+        await _microtask();
+        expect(session.diagnostics.desired.renderId, 'speaker-out');
+
+        await manager.bindPreference(usbFirst);
+        await _microtask();
+
+        expect(manager.session, same(session));
+        expect(session.isStopped, isFalse);
+        expect(session.isStopping, isFalse);
+        expect(session.diagnostics.desired.captureId, 'usb-in');
+        expect(session.diagnostics.desired.renderId, 'usb-out');
+        expect(session.diagnostics.preferenceControlled, isTrue);
+        expect(platform.selectedCaptureId, 'usb-in');
+        expect(platform.selectedRenderId, 'usb-out');
+        expect(
+          session.diagnostics.selectionGeneration,
+          greaterThan(generation),
         );
-        expect(manager.session, isNull);
-        final next = await ready();
-        expect(next.diagnostics.desired.captureId, 'handset-in');
+        expect(platform.startNativeCalls, starts);
+        expect(platform.resetNativeCalls, resets);
+        expect(platform.nativeRunning, isTrue);
+        expect(
+          statuses.where((status) => status.code == SessionStatusCode.stopped),
+          isEmpty,
+        );
+
+        final before = frames.length;
+        platform.feedCapture(_voiceFrame());
+        await _microtask();
+        expect(frames.length, greaterThan(before));
+        await sub.cancel();
+        await statusSub.cancel();
       },
     );
+
+    test('the route change is logged at Info with both ids', () async {
+      final records = <LogRecord>[];
+      final logger = Logger.detached('live-pref')..level = Level.ALL;
+      final logSub = logger.onRecord.listen(records.add);
+      final logged = CommunicationsManager(platform: platform, logger: logger);
+      await logged.bindPreference(speakerOnly);
+      final session = ((await logged.start()) as StartReady).session;
+      platform.publishCatalog([...platform.catalog, ...usb]);
+      await _microtask();
+      records.clear();
+
+      await logged.bindPreference(usbFirst);
+      await _microtask();
+
+      final lines = [for (final record in records) record.message];
+      expect(records.map((record) => record.level), everyElement(Level.INFO));
+      expect(
+        lines.where(
+          (line) =>
+              line.startsWith('pipeline.route.desired') &&
+              line.contains('captureId=usb-in') &&
+              line.contains('renderId=usb-out') &&
+              line.contains('cause=preference'),
+        ),
+        hasLength(1),
+      );
+      expect(
+        lines.where(
+          (line) =>
+              line.startsWith('pipeline.route.applied') &&
+              line.contains('captureId=usb-in') &&
+              line.contains('renderId=usb-out'),
+        ),
+        hasLength(1),
+      );
+      await session.stop();
+      await logSub.cancel();
+    });
+
+    test('an Explicit pick still wins over the new order', () async {
+      final session = await speakerSession();
+      platform.publishCatalog([...platform.catalog, ...usb]);
+      await _microtask();
+      await session.select(captureId: 'handset-in', renderId: 'handset-out');
+      expect(session.diagnostics.preferenceControlled, isFalse);
+
+      await manager.bindPreference(usbFirst);
+      await _microtask();
+
+      expect(manager.session, same(session));
+      expect(session.diagnostics.desired.captureId, 'handset-in');
+      expect(session.diagnostics.desired.renderId, 'handset-out');
+      expect(session.diagnostics.preferenceControlled, isFalse);
+      expect(platform.selectedRenderId, 'handset-out');
+    });
+
+    test('the same order applies nothing', () async {
+      final session = await speakerSession();
+      final selects = platform.selectEndpointsCalls;
+      final generation = session.diagnostics.selectionGeneration;
+
+      await manager.bindPreference(speakerOnly);
+      await _microtask();
+
+      expect(platform.selectEndpointsCalls, selects);
+      expect(session.diagnostics.selectionGeneration, generation);
+      expect(session.diagnostics.desired.captureId, 'speaker-in');
+      expect(manager.session, same(session));
+    });
+
+    test('a Session with its own order keeps it', () async {
+      final session = await ready(
+        preference: const SessionPreference(endpoints: speakerOnly),
+      );
+      platform.publishCatalog([...platform.catalog, ...usb]);
+      await _microtask();
+      final selects = platform.selectEndpointsCalls;
+
+      await manager.bindPreference(usbFirst);
+      await _microtask();
+
+      expect(manager.session, same(session));
+      expect(session.diagnostics.desired.captureId, 'speaker-in');
+      expect(platform.selectEndpointsCalls, selects);
+    });
   });
 
   group('directed Sessions', () {
@@ -848,6 +1018,15 @@ void main() {
     );
   });
 }
+
+const _handsetFirst = EndpointPreference(
+  entries: [
+    EndpointPreferenceEntry(
+      renderId: 'handset-out',
+      captures: [EndpointPreferenceCapture(id: 'handset-in')],
+    ),
+  ],
+);
 
 Future<void> _microtask() => Future<void>.delayed(Duration.zero);
 
