@@ -7,6 +7,8 @@ cmake_policy(VERSION 3.14...3.25)
 set(PLUGIN_NAME "${PROJECT_NAME}_plugin")
 
 list(APPEND PLUGIN_SOURCES
+  "audio_device_watch.cpp"
+  "audio_device_watch.h"
   "camera_graph.cpp"
   "camera_graph.h"
   "screen_graph.cpp"

@@ -10,7 +10,7 @@ import 'package:win32/win32.dart';
 
 import 'route_class.dart';
 import 'wasapi_backend.dart';
-import 'wasapi_notifications.dart';
+import 'wasapi_device_events.dart';
 
 /// Shared-mode WASAPI PCM16 LE conversion flags.
 const _autoConvertPcm = 0x80000000;
@@ -30,8 +30,10 @@ final _mmDeviceEnumerator = GUID.fromComponents(
 
 /// Windows WASAPI capture/render graph.
 final class WasapiWindowsBackend implements WasapiBackend {
-  /// Creates the backend and initializes COM.
-  WasapiWindowsBackend() {
+  /// Creates the backend and initializes COM. [deviceEvents] is where the OS's
+  /// endpoint changes come from: the plugin's native watch by default.
+  WasapiWindowsBackend({AudioDeviceEvents? deviceEvents})
+    : _deviceWatch = WasapiDeviceChangeWatch(events: deviceEvents) {
     // Flutter's runner already initialized STA. RPC_E_CHANGED_MODE is fine.
     final hr = CoInitializeEx(COINIT_APARTMENTTHREADED);
     _comInitialized = hr.isOk;
@@ -70,9 +72,7 @@ final class WasapiWindowsBackend implements WasapiBackend {
   String? _boundCaptureId;
   String? _boundRenderId;
   NativeFormatReport _nativeFormats = const NativeFormatReport();
-  final StreamController<void> _deviceChanges =
-      StreamController<void>.broadcast();
-  WasapiDeviceWatch? _deviceWatch;
+  final WasapiDeviceChangeWatch _deviceWatch;
 
   final StreamController<Uint8List> _captureOut =
       StreamController<Uint8List>.broadcast();
@@ -273,51 +273,21 @@ final class WasapiWindowsBackend implements WasapiBackend {
   }
 
   @override
-  Stream<void> get deviceChanges => _deviceChanges.stream;
+  Stream<void> get deviceChanges => _deviceWatch.changes;
 
   @override
-  void startDeviceWatch() {
-    final enumerator = _enumerator;
-    if (enumerator == null || _deviceWatch != null) {
-      return;
-    }
-    final watch = WasapiDeviceWatch(enumerator, () {
-      if (!_deviceChanges.isClosed) {
-        _deviceChanges.add(null);
-      }
-    });
-    watch.start();
-    if (!watch.isRegistered) {
-      return;
-    }
-    _deviceWatch = watch;
-  }
+  void startDeviceWatch() => _deviceWatch.start();
 
   @override
-  void stopDeviceWatch() {
-    final watch = _deviceWatch;
-    if (watch == null) {
-      return;
-    }
-    watch.stop();
-    // Keep a still-registered client; discarding it would double-register.
-    if (!watch.isRegistered) {
-      _deviceWatch = null;
-    }
-  }
+  void stopDeviceWatch() => _deviceWatch.stop();
 
   @override
   void dispose() {
-    stopDeviceWatch();
+    _deviceWatch.dispose();
     stop();
     stopLoopback();
     unawaited(_captureOut.close());
     unawaited(_loopbackOut.close());
-    unawaited(_deviceChanges.close());
-    if (_deviceWatch?.isRegistered ?? false) {
-      // Enumerator still owns the client; freeing COM would UAF the callback.
-      return;
-    }
     _lifetime.releaseAll();
     if (_comInitialized) {
       CoUninitialize();

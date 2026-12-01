@@ -9,6 +9,7 @@ Dart FFI against WASAPI via `package:win32`:
 
 - `IMMDeviceEnumerator` — catalog (capture / render Endpoints)
 - Shared-mode `IAudioClient` with `AUTOCONVERTPCM` — PCM16 LE mono 24 kHz
+- Device changes (added, removed, state, default, property) come from the plugin's native `IMMNotificationClient` (`windows/audio_device_watch.cpp`). MMDevice calls it on its own thread, so it only queues the event and wakes the platform thread, which sends one event per burst on the `flutter_ai_communications/audio_devices` EventChannel; each event is one catalog push. Nothing polls, and no callback enters the Dart VM from another thread. Real-host proof: `.agents/workflows/windows-audio-device-watch.md`.
 
 ## Host package (Store / MSIX)
 

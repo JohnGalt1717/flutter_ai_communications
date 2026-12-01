@@ -3,3 +3,4 @@
 ## 0.0.1
 
 * Initial Windows adapter. WASAPI via Dart FFI.
+* Fix: the audio device watch is native (`audio_device_watch.cpp`, one event per burst on an EventChannel) instead of a `NativeCallable.isolateLocal` `IMMNotificationClient`, whose first default-device change aborted the whole process (`Cannot invoke native callback outside an isolate`, #140). No polling.
