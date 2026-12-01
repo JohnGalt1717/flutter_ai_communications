@@ -457,7 +457,11 @@ void main() {
 
   test('enumerate is one snapshot: an empty catalog is not retried', () async {
     final backend = _EmptyCatalogBackend();
-    final adapter = FlutterAiCommunicationsLinux(backend: backend);
+    // A Bluetooth refresh that never completes cannot publish a second catalog.
+    final adapter = FlutterAiCommunicationsLinux(
+      backend: backend,
+      bluetooth: _PendingBluetoothSource(),
+    );
     addTearDown(adapter.stopNative);
     final catalog = await adapter.enumerateEndpoints();
     expect(catalog, isEmpty);
@@ -682,6 +686,14 @@ final class _ThrowingBluetoothSource implements BluetoothIdentitySource {
 
   @override
   Future<void> prepare() async => throw StateError('bluetooth unavailable');
+}
+
+final class _PendingBluetoothSource implements BluetoothIdentitySource {
+  @override
+  List<BluetoothIdentity> current() => const [];
+
+  @override
+  Future<void> prepare() => Completer<void>().future;
 }
 
 final class _FixedBluetoothSource implements BluetoothIdentitySource {
