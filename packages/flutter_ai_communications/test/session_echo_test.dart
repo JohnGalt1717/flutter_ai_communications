@@ -210,6 +210,25 @@ void main() {
 
       expect(platform.flushPlaybackCalls, 1);
     });
+
+    test(
+      'capture is the input voice, unchanged, while the Session renders',
+      () async {
+        final session = await ready(bargeInPolicy: BargeInPolicy.remoteVad);
+        expect(session.diagnostics.echoPath, EchoPath.unreported);
+        final frames = <Uint8List>[];
+        final sub = session.capture.listen(frames.add);
+
+        await session.play(Uint8List(48000));
+        final voice = _voice();
+        platform.feedCapture(voice);
+        await settle();
+
+        expect(frames, hasLength(1));
+        expect(frames.single, voice);
+        await sub.cancel();
+      },
+    );
   });
 }
 

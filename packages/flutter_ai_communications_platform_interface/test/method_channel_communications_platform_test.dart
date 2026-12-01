@@ -283,7 +283,7 @@ void main() {
           ? {'status': 'started', 'echoPath': 'half'}
           : null;
     });
-    expect(platform.startNative(), throwsFormatException);
+    await expectLater(platform.startNative(), throwsFormatException);
   });
 
   test('selectEndpoints map re-adopts the Echo path', () async {

@@ -25,7 +25,10 @@ public enum MacAudioConfigLog {
             ("ns", flag(processing.ns)),
             ("agc", flag(processing.agc)),
             ("echo", echoPath?.rawValue ?? "none"),
-            ("gate", MacVoiceProcessingPolicy.gateMode(echoPath: echoPath)),
+            ("gate", MacVoiceProcessingPolicy.gateMode(
+                noiseCancelling: noiseCancelling,
+                echoPath: echoPath
+            )),
             ("capture", "\(selectedCaptureId ?? "")/\(boundCaptureId ?? "")"),
             ("render", "\(selectedRenderId ?? "")/\(boundRenderId ?? "")"),
             ("captureRate", rate(captureRate)),

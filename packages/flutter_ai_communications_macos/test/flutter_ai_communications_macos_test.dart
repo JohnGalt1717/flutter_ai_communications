@@ -74,31 +74,23 @@ void main() {
     );
   });
 
-  test('built-in speakers pair as speakerphone from transport pci (#96 #97)', () {
-    expect(
-      macosRouteClass(name: 'Built-in Microphone', transport: 'pci'),
-      RouteClass.speakerphone,
+  test('a pci transport is not the built-in Pair (#122)', () {
+    final pcieInput = macosPairId(
+      routeClass: RouteClass.speakerphone,
+      id: 'PcieInterface:input',
+      name: 'PCIe Interface',
+      uid: 'PcieInterface:input',
+      transport: 'pci',
     );
-    expect(
-      macosPairId(
-        routeClass: RouteClass.speakerphone,
-        id: 'AppleHDAEngineInput:1',
-        name: 'Built-in Microphone',
-        uid: 'AppleHDAEngineInput:1',
-        transport: 'pci',
-      ),
-      macosBuiltInPairId,
+    final builtInSpeakers = macosPairId(
+      routeClass: RouteClass.speakerphone,
+      id: 'BuiltInSpeakerDevice',
+      name: 'MacBook Pro Speakers',
+      uid: 'BuiltInSpeakerDevice',
+      transport: 'bltn',
     );
-    expect(
-      macosPairId(
-        routeClass: RouteClass.speakerphone,
-        id: 'AppleHDAEngineOutput:1',
-        name: 'Built-in Output',
-        uid: 'AppleHDAEngineOutput:1',
-        transport: 'pci',
-      ),
-      macosBuiltInPairId,
-    );
+    expect(pcieInput, isNot(macosBuiltInPairId));
+    expect(pcieInput, isNot(builtInSpeakers));
   });
 
   test('USB name containing speaker stays wired, not built-in', () {

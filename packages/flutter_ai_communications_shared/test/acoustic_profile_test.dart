@@ -185,6 +185,29 @@ void main() {
       expect(profile.matchId, isNull);
     });
 
+    test(
+      'active aec and ns make a Bluetooth microphone a verified headset',
+      () {
+        final profile = classifier.classify(
+          capture(
+            'Generic BT Audio',
+            capabilities: const EndpointCapabilities(aec: true, ns: true),
+          ),
+        );
+        expect(profile.family, AcousticFamily.communicationsHeadset);
+        expect(profile.provenance, ProfileProvenance.nativeCapabilities);
+      },
+    );
+
+    test(
+      'a Bluetooth microphone with no active processing is not verified',
+      () {
+        final profile = classifier.classify(capture('Generic BT Audio'));
+        expect(profile.provenance, isNot(ProfileProvenance.nativeCapabilities));
+        expect(profile.confidence, isNot(ProfileConfidence.verified));
+      },
+    );
+
     test('Bluetooth alias applies researched hardware noise processing', () {
       final profile = classifier.classify(
         capture('BT-Audio', identityHints: const ['Sony WH-1000XM5']),

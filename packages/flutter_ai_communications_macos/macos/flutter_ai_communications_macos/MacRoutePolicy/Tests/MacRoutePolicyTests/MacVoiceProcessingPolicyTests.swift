@@ -120,29 +120,109 @@ private func enable(
     #expect(MacVoiceProcessingPolicy.EchoPath.open.rawValue == "open")
 }
 
-@Test func onlyAnOpenEchoPathGetsTheRenderGate() {
-    #expect(MacVoiceProcessingPolicy.gateMode(echoPath: .open) == "render")
-    #expect(MacVoiceProcessingPolicy.gateMode(echoPath: .cancelled) == "none")
-    #expect(MacVoiceProcessingPolicy.gateMode(echoPath: nil) == "none")
+@Test func onlyAnOpenEchoPathWithNoiseCancellingOnGetsTheRenderGate() {
+    #expect(
+        MacVoiceProcessingPolicy.gateMode(noiseCancelling: true, echoPath: .open) == "render"
+    )
+    #expect(
+        MacVoiceProcessingPolicy.gateMode(noiseCancelling: true, echoPath: .cancelled) == "none"
+    )
+    #expect(MacVoiceProcessingPolicy.gateMode(noiseCancelling: true, echoPath: nil) == "none")
 }
 
-@Test func aPairWithBothSidesReportsAecNsAndAgc() {
+@Test func noiseCancellingOffNeverGetsTheRenderGate() {
     #expect(
-        MacVoiceProcessingPolicy.processingCapability(pairHasCapture: true, pairHasRender: true)
-            == MacVoiceProcessingPolicy.Processing(aec: true, ns: true, agc: true)
+        MacVoiceProcessingPolicy.gateMode(noiseCancelling: false, echoPath: .open) == "none"
     )
 }
 
-@Test func aMicOnlyPairReportsNoProcessing() {
+@Test func anEndpointOnTheDeviceVoiceProcessingIsBoundToReportsAecNsAndAgc() {
     #expect(
-        MacVoiceProcessingPolicy.processingCapability(pairHasCapture: true, pairHasRender: false)
-            == MacVoiceProcessingPolicy.Processing(aec: false, ns: false, agc: false)
+        MacVoiceProcessingPolicy.observedProcessing(
+            deviceUID: "AA-BB-CC:input",
+            voiceProcessingDeviceUID: "AA-BB-CC:input"
+        ) == MacVoiceProcessingPolicy.Processing(aec: true, ns: true, agc: true)
     )
 }
 
-@Test func aSpeakerOnlyPairReportsNoProcessing() {
+@Test func anEndpointOnAnyOtherDeviceReportsNoProcessing() {
     #expect(
-        MacVoiceProcessingPolicy.processingCapability(pairHasCapture: false, pairHasRender: true)
-            == MacVoiceProcessingPolicy.Processing(aec: false, ns: false, agc: false)
+        MacVoiceProcessingPolicy.observedProcessing(
+            deviceUID: "AppleUSBAudioEngine:BRIO:1",
+            voiceProcessingDeviceUID: "built-in-mic"
+        ) == MacVoiceProcessingPolicy.Processing(aec: false, ns: false, agc: false)
+    )
+}
+
+@Test func anIdleCatalogOrAGraphWithoutVoiceProcessingReportsNoProcessing() {
+    #expect(
+        MacVoiceProcessingPolicy.observedProcessing(
+            deviceUID: "AA-BB-CC:input",
+            voiceProcessingDeviceUID: nil
+        ) == MacVoiceProcessingPolicy.Processing(aec: false, ns: false, agc: false)
+    )
+}
+
+@Test func anAirPodsMicWithBuiltInSpeakersIsNeitherBoundNorReportedAsProcessing() {
+    let bound = enable(capturePairId: "AA-BB-CC", renderPairId: "built-in")
+    #expect(bound == false)
+    #expect(
+        MacVoiceProcessingPolicy.observedProcessing(
+            deviceUID: "AA-BB-CC:input",
+            voiceProcessingDeviceUID: bound ? "AA-BB-CC:input" : nil
+        ) == MacVoiceProcessingPolicy.Processing(aec: false, ns: false, agc: false)
+    )
+}
+
+@Test func builtInTransportIsTheBuiltInPair() {
+    #expect(
+        MacVoiceProcessingPolicy.pairIdentity(
+            uid: "BuiltInMicrophoneDevice",
+            transport: "bltn",
+            relatedUIDs: { [] }
+        ) == "built-in"
+    )
+}
+
+@Test func aPcieInterfaceIsNotTheBuiltInPair() {
+    let pcie = MacVoiceProcessingPolicy.pairIdentity(
+        uid: "AppleHDAEngineInput:RME",
+        transport: "pci ",
+        relatedUIDs: { [] }
+    )
+    let builtIn = MacVoiceProcessingPolicy.pairIdentity(
+        uid: "BuiltInSpeakerDevice",
+        transport: "bltn",
+        relatedUIDs: { [] }
+    )
+    #expect(pcie != "built-in")
+    #expect(pcie != builtIn)
+    #expect(enable(capturePairId: pcie, renderPairId: builtIn) == false)
+}
+
+@Test func bluetoothInputAndOutputShareThePairWithoutTheirSuffix() {
+    #expect(
+        MacVoiceProcessingPolicy.pairIdentity(
+            uid: "AA-BB-CC:input",
+            transport: "blue",
+            relatedUIDs: { [] }
+        ) == "AA-BB-CC"
+    )
+    #expect(
+        MacVoiceProcessingPolicy.pairIdentity(
+            uid: "AA-BB-CC:output",
+            transport: "blea",
+            relatedUIDs: { [] }
+        ) == "AA-BB-CC"
+    )
+}
+
+@Test func otherDevicesPairByTheirSortedRelatedDeviceClique() {
+    #expect(
+        MacVoiceProcessingPolicy.pairIdentity(
+            uid: "usb-b",
+            transport: "usb ",
+            relatedUIDs: { ["usb-a"] }
+        ) == "usb-a|usb-b"
     )
 }

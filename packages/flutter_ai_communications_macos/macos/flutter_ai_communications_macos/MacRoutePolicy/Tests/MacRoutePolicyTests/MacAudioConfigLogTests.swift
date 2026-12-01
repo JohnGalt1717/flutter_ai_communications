@@ -43,6 +43,27 @@ import Testing
     )
 }
 
+@Test func configLineForAnOpenRouteWithNoiseCancellingOffNamesNoGate() {
+    let line = MacAudioConfigLog.line(
+        noiseCancelling: false,
+        voiceProcessingEnabled: false,
+        echoPath: .open,
+        selectedCaptureId: "brio",
+        boundCaptureId: "brio",
+        selectedRenderId: "usb-speakers",
+        boundRenderId: "usb-speakers",
+        captureRate: 48000,
+        renderRate: 44100,
+        edgeRate: 24000
+    )
+    #expect(
+        line
+            == "fac.audio config nc=0 vp=0 aec=0 ns=0 agc=0 echo=open gate=none "
+            + "capture=brio/brio render=usb-speakers/usb-speakers "
+            + "captureRate=48000 renderRate=44100 edgeRate=24000"
+    )
+}
+
 @Test func configLineKeepsOsDefaultSelectionsEmpty() {
     let line = MacAudioConfigLog.line(
         noiseCancelling: false,

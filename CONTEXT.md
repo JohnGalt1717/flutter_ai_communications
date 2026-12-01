@@ -93,11 +93,11 @@ A Session option that asks the platform for AEC/NS/AGC and, on iOS, Isolation. W
 _Avoid_: ANC (headset hardware)
 
 **Echo path**:
-Whether the Observed Pair's capture can hear the Session's own render, as the native graph reports it after start, reset, or Endpoint apply. Cancelled: native echo cancellation is active on the route (macOS VoiceProcessingIO on a same-device Pair). Open: nothing cancels it, because capture and render are different devices or the platform could not enable processing. Unreported: the platform does not say, and the Session adds no echo policy.
+Whether the Observed Pair's capture can hear the Session's own render, as the native graph reports it after start, reset, or Endpoint apply. Cancelled: native echo cancellation is active on the route (macOS VoiceProcessingIO on a same-device Pair). Open: nothing cancels it, because capture and render are different devices or the platform could not enable processing. Unreported: the platform does not say, and the Session adds no echo policy. Endpoint aec/ns/agc follow it on macOS: they are true only for the Endpoints native echo cancellation is bound to on the running graph, never for what an Endpoint could do with its own Pair.
 _Avoid_: echo mode, AEC state, route echo
 
 **Render gate**:
-The Session's half-duplex protection on an open Echo path while Noise cancelling is on. While the Session renders, plus a short tail, the Capture stream carries silence frames and local Barge-in is not detected. The Baseline sound floor is also raised to the open-air step. Local Barge-in is allowed only when the Echo path is not open.
+The Session's half-duplex protection on an open Echo path while Noise cancelling is on. While the Session renders, plus a short tail, the Capture stream carries silence frames and local Barge-in is not detected. The Baseline sound floor is also raised to the open-air step. Local Barge-in is allowed whenever the Render gate is not active: the Echo path is not open, or Noise cancelling is off (then nothing is gated, even on an open path).
 _Avoid_: mute (that is the user's Mute), duck, half-duplex (as the type name), echo suppression
 
 **Isolation event**:

@@ -70,7 +70,8 @@ const macosBuiltInPairId = 'built-in';
 
 /// Pair identity from Core Audio hardware metadata (issue #90).
 ///
-/// - Transport `bltn` / `pci` → [macosBuiltInPairId]
+/// - Transport `bltn` → [macosBuiltInPairId]; a PCIe interface (`pci`) is its
+///   own device, never the built-in speakers' Pair
 /// - Bluetooth (`blue` / LE): UID with trailing `:input` / `:output` stripped
 /// - Otherwise: RelatedDevices clique UIDs sorted and joined with `|`
 String macosPairId({
@@ -85,7 +86,6 @@ String macosPairId({
   final deviceUid = uid.isEmpty ? id : uid;
   final lowerTransport = transport.toLowerCase();
   if (lowerTransport.contains('bltn') ||
-      lowerTransport.contains('pci') ||
       (lowerTransport.isEmpty && routeClass == RouteClass.speakerphone)) {
     return macosBuiltInPairId;
   }
