@@ -22,6 +22,19 @@ void main() {
     FlutterAiCommunicationsPlatform.debugReset();
   });
 
+  test('the native plugin observes capabilities after start', () {
+    expect(
+      FlutterAiCommunicationsMacos().observesCapabilitiesAfterStart,
+      isTrue,
+    );
+    expect(
+      FlutterAiCommunicationsMacos(
+        backend: _RecordingBackend(),
+      ).observesCapabilitiesAfterStart,
+      isFalse,
+    );
+  });
+
   test('macOS Isolation is unavailable', () {
     final adapter = FlutterAiCommunicationsMacos(backend: _RecordingBackend());
     expect(adapter.lastIsolation.state, IsolationState.unavailable);

@@ -247,6 +247,9 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   /// Native playback Format after a Pair change, keyed by render Endpoint id.
   Map<String, AudioFormat> nativePlaybackByEndpointId = {};
 
+  @override
+  bool observesCapabilitiesAfterStart = false;
+
   /// Catalog the fake graph publishes and then enumerates once it has started,
   /// like a platform whose Endpoint capabilities are observed on the running
   /// graph. Null keeps the catalog as it is.

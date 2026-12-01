@@ -227,10 +227,11 @@ final class CommunicationsManager {
             NativeGraphStart.started => const StartFailed(),
           };
         }
-        // Capabilities are observed on the running graph; the idle catalog
-        // above predates them and the Session is not yet listening for the
-        // platform's post-start push.
-        catalog = await _platform.enumerateEndpoints();
+        // Observed capabilities: the idle catalog above predates them and the
+        // Session is not yet listening for the platform's post-start push.
+        if (_platform.observesCapabilitiesAfterStart) {
+          catalog = await _platform.enumerateEndpoints();
+        }
       }
     } finally {
       await _platform.endCatalogObservation();

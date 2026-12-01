@@ -220,12 +220,26 @@ void main() {
 
     setUp(() => platform.catalog = airPods(processing: false));
 
+    int enumerations() => platform.catalogObservationLog
+        .where((entry) => entry == 'enumerateEndpoints')
+        .length;
+
     test('the post-start catalog reaches the Session classification', () async {
-      platform.catalogAfterStart = airPods(processing: true);
+      platform
+        ..observesCapabilitiesAfterStart = true
+        ..catalogAfterStart = airPods(processing: true);
       final session = await ready();
       final profile = session.diagnostics.acousticProfile!;
       expect(profile.family, AcousticFamily.communicationsHeadset);
       expect(profile.provenance, ProfileProvenance.nativeCapabilities);
+      expect(enumerations(), 2);
+    });
+
+    test('a platform that does not observe capabilities after start '
+        'is not enumerated again', () async {
+      platform.catalogAfterStart = airPods(processing: true);
+      await ready();
+      expect(enumerations(), 1);
     });
 
     test('a catalog push that adds aec and ns re-classifies', () async {
