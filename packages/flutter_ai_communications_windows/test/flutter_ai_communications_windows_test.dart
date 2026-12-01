@@ -207,6 +207,63 @@ void main() {
     );
   });
 
+  group('osDefault (#141)', () {
+    Endpoint render(String id, String name, {String? defaultId}) =>
+        windowsEndpoint(
+          id: id,
+          name: name,
+          isCapture: false,
+          enumerator: 'HDAUDIO',
+          defaultId: defaultId,
+        );
+
+    test('only the endpoint the OS names as default is marked', () {
+      final catalog = [
+        render('speakers', 'Speakers (Realtek)', defaultId: 'speakers'),
+        render('monitor', 'Monitor (HDMI)', defaultId: 'speakers'),
+      ];
+
+      expect([for (final e in catalog) e.osDefault], [true, false]);
+    });
+
+    test('a default-device change changes the catalog', () {
+      List<bool> flags(String defaultId) => [
+        for (final e in [
+          render('speakers', 'Speakers (Realtek)', defaultId: defaultId),
+          render('monitor', 'Monitor (HDMI)', defaultId: defaultId),
+        ])
+          e.osDefault,
+      ];
+
+      expect(flags('speakers'), isNot(flags('monitor')));
+      expect(flags('monitor'), [false, true]);
+    });
+
+    test('no default (a host with no capture device) marks nothing', () {
+      final mic = windowsEndpoint(
+        id: 'mic',
+        name: 'Microphone (USB Audio Device)',
+        isCapture: true,
+        enumerator: 'USB',
+      );
+
+      expect(mic.osDefault, isFalse);
+      expect(mic.isCapture, isTrue);
+    });
+
+    test('the flag does not change the route class or the Pair identity', () {
+      final marked = render(
+        'speakers',
+        'Speakers (Realtek)',
+        defaultId: 'speakers',
+      );
+      final plain = render('speakers', 'Speakers (Realtek)');
+
+      expect(marked.routeClass, plain.routeClass);
+      expect(marked.pairId, plain.pairId);
+    });
+  });
+
   test('start and select report Observed from bound native devices', () async {
     final backend = _RecordingBackend();
     final adapter = FlutterAiCommunicationsWindows(backend: backend);

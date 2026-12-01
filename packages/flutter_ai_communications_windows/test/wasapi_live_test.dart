@@ -10,6 +10,25 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('live WASAPI', () {
+    test('catalog marks the one OS default of each flow (#141)', () {
+      final backend = WasapiWindowsBackend();
+      addTearDown(backend.dispose);
+      final catalog = backend.enumerate();
+
+      for (final capture in [true, false]) {
+        final flow = catalog.where((e) => e.isCapture == capture).toList();
+        final defaults = flow.where((e) => e.osDefault).toList();
+        // A host with no device of this flow names no default.
+        expect(
+          defaults.length,
+          flow.isEmpty ? 0 : 1,
+          reason:
+              '${capture ? 'capture' : 'render'}: '
+              '${[for (final e in flow) '${e.name}=${e.osDefault}']}',
+        );
+      }
+    });
+
     test('catalog starts and emits non-zero capture', () async {
       final previousHierarchical = hierarchicalLoggingEnabled;
       final previousLevel = Logger.root.level;
