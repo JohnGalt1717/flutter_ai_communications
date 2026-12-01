@@ -3,6 +3,7 @@
 ## Unreleased
 
 * `Endpoint.osDefault` is set on the Windows catalog for the communications default of each flow, so a default-device change changes the catalog (#141).
+* The Bluetooth identity is read again on every pushed endpoint change (`BluetoothIdentitySource.refresh`), so a headset that connects later gets its alias and form factor (#142, Windows).
 
 ## 0.0.1
 

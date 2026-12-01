@@ -484,14 +484,19 @@ void main() {
     });
 
     test('a denied consent stays denied: refresh enumerates nothing', () async {
+      var enumerations = 0;
       final source = Win32BluetoothIdentitySource(
         isPackaged: () => true,
         requestCapability: (_) async => MicrophonePermission.denied,
-        enumerate: () => throw StateError('denied Bluetooth must not enumerate'),
+        enumerate: () {
+          enumerations++;
+          return const [];
+        },
       );
       await source.prepare();
       await source.refresh();
       expect(source.current(), isEmpty);
+      expect(enumerations, 0);
     });
 
     test('a refresh with no prepare asks consent first', () async {

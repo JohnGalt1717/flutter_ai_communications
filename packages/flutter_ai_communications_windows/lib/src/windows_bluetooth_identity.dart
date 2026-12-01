@@ -91,7 +91,7 @@ final class Win32BluetoothIdentitySource implements BluetoothIdentitySource {
 
   @override
   Future<void> refresh() async {
-    // The consent is asked once, by prepare; a refresh never prompts again.
+    // The consent is asked once, by prepare; a refresh never asks again after it.
     await prepare();
     if (_allowed) {
       _read();
