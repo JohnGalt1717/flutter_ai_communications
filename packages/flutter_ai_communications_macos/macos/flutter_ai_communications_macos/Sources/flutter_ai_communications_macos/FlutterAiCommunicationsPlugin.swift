@@ -54,14 +54,9 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
   /// What the running graph really has. `startEngine` and `stopGraph` write it
   /// on `audioQueue`; the catalog and the start/select results read it on the
   /// main thread, so every access takes `observedLock`.
-  private struct ObservedGraph {
-    var echoPath: MacVoiceProcessingPolicy.EchoPath?
-    var voiceProcessingCaptureUID: String?
-    var voiceProcessingRenderUID: String?
-  }
   private let observedLock = NSLock()
-  private var observedGraph = ObservedGraph()
-  private var observed: ObservedGraph {
+  private var observedGraph = MacObservedGraph.idle
+  private var observed: MacObservedGraph {
     get {
       observedLock.lock()
       defer { observedLock.unlock() }
@@ -92,6 +87,17 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     qos: .userInitiated
   )
   private var watchingDevices = false
+  /// Devices a `kAudioDevicePropertyDeviceIsAlive` listener is registered on.
+  /// Main thread only: the watch starts and stops there, and the listener
+  /// callback hops to main before it reads or changes this set.
+  private var aliveListenedDeviceIDs = Set<AudioDeviceID>()
+  /// The system object properties whose change moves the catalog.
+  private static let systemWatchSelectors: [AudioObjectPropertySelector] = [
+    kAudioHardwarePropertyDevices,
+    kAudioHardwarePropertyDefaultInputDevice,
+    kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyDefaultSystemOutputDevice,
+  ]
   private let camera = MacCameraGraph()
   private let screen: FacScreenGraph = {
     if #available(macOS 12.3, *) {
@@ -127,6 +133,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
 
   public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
     camera.stopCatalogWatch()
+    stopDeviceWatch()
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -268,72 +275,114 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     }
   }
 
+  /// Main thread. Every device-list, default-device and liveness change lands
+  /// here and pushes the catalog.
   fileprivate func emitCatalogFromWatch() {
+    if watchingDevices {
+      refreshAliveListeners()
+    }
     dropProcessingOfDevicesThatLeft()
     emitCatalog()
   }
 
-  /// A device VoiceProcessingIO was bound to that left the device list is no
-  /// longer bound, even if it comes back under the same UID, so the catalog
-  /// must not keep reporting aec/ns/agc for it.
+  /// A device VoiceProcessingIO was bound to that left the device list, or is
+  /// listed but no longer alive, is no longer bound, even if it comes back
+  /// under the same UID, so the catalog must not keep reporting aec/ns/agc
+  /// for it.
   private func dropProcessingOfDevicesThatLeft() {
-    let present = Set(audioDeviceIDs().compactMap { stringProperty($0, kAudioDevicePropertyDeviceUID) })
+    let present = Set(
+      audioDeviceIDs().filter { isAlive($0) }.compactMap {
+        stringProperty($0, kAudioDevicePropertyDeviceUID)
+      }
+    )
     observedLock.lock()
     defer { observedLock.unlock() }
-    observedGraph.voiceProcessingCaptureUID = MacVoiceProcessingPolicy.stillBoundDeviceUID(
-      observedGraph.voiceProcessingCaptureUID,
-      presentUIDs: present
-    )
-    observedGraph.voiceProcessingRenderUID = MacVoiceProcessingPolicy.stillBoundDeviceUID(
-      observedGraph.voiceProcessingRenderUID,
-      presentUIDs: present
-    )
+    observedGraph = observedGraph.droppingDevicesThatLeft(presentUIDs: present)
   }
 
   private func startDeviceWatch() {
     guard !watchingDevices else { return }
     watchingDevices = true
     let client = Unmanaged.passUnretained(self).toOpaque()
-    listen(kAudioHardwarePropertyDevices, client)
-    listen(kAudioHardwarePropertyDefaultInputDevice, client)
-    listen(kAudioHardwarePropertyDefaultOutputDevice, client)
+    for selector in Self.systemWatchSelectors {
+      listen(AudioObjectID(kAudioObjectSystemObject), selector, client)
+    }
+    refreshAliveListeners()
   }
 
   private func stopDeviceWatch() {
     guard watchingDevices else { return }
     watchingDevices = false
     let client = Unmanaged.passUnretained(self).toOpaque()
-    unlisten(kAudioHardwarePropertyDevices, client)
-    unlisten(kAudioHardwarePropertyDefaultInputDevice, client)
-    unlisten(kAudioHardwarePropertyDefaultOutputDevice, client)
+    for selector in Self.systemWatchSelectors {
+      unlisten(AudioObjectID(kAudioObjectSystemObject), selector, client)
+    }
+    for id in aliveListenedDeviceIDs {
+      unlisten(id, kAudioDevicePropertyDeviceIsAlive, client)
+    }
+    aliveListenedDeviceIDs.removeAll()
   }
 
-  private func listen(_ selector: AudioObjectPropertySelector, _ client: UnsafeMutableRawPointer) {
+  /// One `DeviceIsAlive` listener per listed device: a device that appeared is
+  /// listened to, and the listener of a device that left is released.
+  private func refreshAliveListeners() {
+    let client = Unmanaged.passUnretained(self).toOpaque()
+    let plan = MacDeviceListenerPolicy.plan(
+      observed: aliveListenedDeviceIDs,
+      present: Set(audioDeviceIDs())
+    )
+    for id in plan.remove {
+      unlisten(id, kAudioDevicePropertyDeviceIsAlive, client)
+      aliveListenedDeviceIDs.remove(id)
+    }
+    for id in plan.add {
+      if listen(id, kAudioDevicePropertyDeviceIsAlive, client) == noErr {
+        aliveListenedDeviceIDs.insert(id)
+      }
+    }
+  }
+
+  @discardableResult
+  private func listen(
+    _ object: AudioObjectID,
+    _ selector: AudioObjectPropertySelector,
+    _ client: UnsafeMutableRawPointer
+  ) -> OSStatus {
     var address = AudioObjectPropertyAddress(
       mSelector: selector,
       mScope: kAudioObjectPropertyScopeGlobal,
       mElement: kAudioObjectPropertyElementMain
     )
-    AudioObjectAddPropertyListener(
-      AudioObjectID(kAudioObjectSystemObject),
-      &address,
-      macosAudioDeviceListener,
-      client
-    )
+    return AudioObjectAddPropertyListener(object, &address, macosAudioDeviceListener, client)
   }
 
-  private func unlisten(_ selector: AudioObjectPropertySelector, _ client: UnsafeMutableRawPointer) {
+  private func unlisten(
+    _ object: AudioObjectID,
+    _ selector: AudioObjectPropertySelector,
+    _ client: UnsafeMutableRawPointer
+  ) {
     var address = AudioObjectPropertyAddress(
       mSelector: selector,
       mScope: kAudioObjectPropertyScopeGlobal,
       mElement: kAudioObjectPropertyElementMain
     )
-    AudioObjectRemovePropertyListener(
-      AudioObjectID(kAudioObjectSystemObject),
-      &address,
-      macosAudioDeviceListener,
-      client
+    AudioObjectRemovePropertyListener(object, &address, macosAudioDeviceListener, client)
+  }
+
+  /// A device is dead only when Core Audio says so: an unreadable property is
+  /// no evidence of death, and a destroyed device has already left the list.
+  private func isAlive(_ id: AudioDeviceID) -> Bool {
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyDeviceIsAlive,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain
     )
+    var value: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr else {
+      return true
+    }
+    return value != 0
   }
 
   private func requestPermission(result: @escaping FlutterResult) {
@@ -373,6 +422,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
         DispatchQueue.main.async { result("failed") }
         return
       }
+      let before = self.observed
       do {
         try self.startEngine(recreate: true)
         DispatchQueue.main.async {
@@ -392,7 +442,10 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
         NSLog("%@", line)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("fac.audio.log")
         try? line.write(to: url, atomically: true, encoding: .utf8)
-        DispatchQueue.main.async { result("failed") }
+        DispatchQueue.main.async {
+          self.emitCatalogIfCapabilitiesChanged(since: before)
+          result("failed")
+        }
       }
     }
   }
@@ -401,10 +454,25 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     running = false
     generation += 1
     audioQueue.async { [weak self] in
+      let before = self?.observed
       self?.teardownEngine()
-      if let result {
-        DispatchQueue.main.async { result(nil) }
+      DispatchQueue.main.async {
+        // The stopped graph no longer has the aec/ns/agc the catalog advertised.
+        if let self, let before {
+          self.emitCatalogIfCapabilitiesChanged(since: before)
+        }
+        result?(nil)
       }
+    }
+  }
+
+  /// Main thread. Pushes the catalog when the graph's observed processing
+  /// differs from `before`, so a graph that ended, or a start or Endpoint apply
+  /// that failed, does not leave the last catalog advertising aec/ns/agc the
+  /// graph no longer has.
+  private func emitCatalogIfCapabilitiesChanged(since before: MacObservedGraph) {
+    if observed.changesCatalogCapabilities(since: before) {
+      emitCatalog()
     }
   }
 
@@ -553,7 +621,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     }
     queuedPlaybackFrames = 0
     scheduledPlaybackBuffers = 0
-    observed = ObservedGraph(
+    observed = MacObservedGraph(
       echoPath: echoPath,
       voiceProcessingCaptureUID: voiceProcessingEnabled
         ? coreDeviceUID(
@@ -621,7 +689,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       try? engine.inputNode.setVoiceProcessingEnabled(false)
     }
     voiceProcessingEnabled = false
-    observed = ObservedGraph()
+    observed = .idle
     player?.stop()
     var thrown: NSError?
     _ = FacTry({
@@ -1027,6 +1095,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     let recreate = engine == nil
     audioQueue.async { [weak self] in
       guard let self else { return }
+      let before = self.observed
       do {
         try self.startEngine(recreate: recreate)
       } catch {
@@ -1036,6 +1105,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
           } catch {
             DispatchQueue.main.async {
               self.emitPath(alive: false)
+              self.emitCatalogIfCapabilitiesChanged(since: before)
               result(Self.routeFailedError)
             }
             return
@@ -1043,6 +1113,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
         } else {
           DispatchQueue.main.async {
             self.emitPath(alive: false)
+            self.emitCatalogIfCapabilitiesChanged(since: before)
             result(Self.routeFailedError)
           }
           return
