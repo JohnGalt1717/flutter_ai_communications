@@ -211,6 +211,14 @@ final class _SessionPageState extends State<SessionPage> {
 
   CommunicationsManager get _manager => widget.manager;
 
+  void _onCatalogError(Object error, StackTrace stack) {
+    Logger(PipelineLog.loggerName).warning(
+      PipelineLog.line(PipelineLog.catalog, {'result': 'enumerateFailed'}),
+      error,
+      stack,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -233,7 +241,7 @@ final class _SessionPageState extends State<SessionPage> {
           setState(() {});
         }
       });
-    });
+    }, onError: _onCatalogError);
     _cameraCatalogSub = _manager.cameraCatalog.listen((cameras) {
       _cameras = cameras;
       if (!mounted) {

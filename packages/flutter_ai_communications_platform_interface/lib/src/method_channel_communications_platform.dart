@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 
 import 'camera_permission.dart';
+import 'endpoint_catalog_replay.dart';
 import 'flutter_ai_communications_platform.dart';
 import 'isolation.dart';
 import 'microphone_permission.dart';
@@ -107,7 +108,7 @@ class MethodChannelCommunicationsPlatform
   @override
   Stream<List<Endpoint>> get endpointCatalog {
     _ensureListening();
-    return _catalogOut.stream;
+    return replayEndpointCatalog(_catalogOut.stream, enumerateEndpoints);
   }
 
   @override

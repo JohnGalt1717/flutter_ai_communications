@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 
 import 'camera_permission.dart';
+import 'endpoint_catalog_replay.dart';
 import 'flutter_ai_communications_platform.dart';
 import 'isolation.dart';
 import 'microphone_permission.dart';
@@ -135,6 +136,11 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
 
   /// Optional error thrown from [startNative].
   Object? startNativeError;
+
+  /// Optional error the first event of [endpointCatalog] fails with, as when
+  /// the OS cannot enumerate for a new subscriber. [enumerateEndpoints] is
+  /// not affected.
+  Object? catalogSnapshotError;
 
   /// Delay before [startNative] returns. Tests use this to catch wrapper
   /// timeouts that return before the inner adapter finishes.
@@ -304,13 +310,76 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   }
 
   @override
-  Stream<List<Endpoint>> get endpointCatalog => catalogController.stream;
+  Stream<List<Endpoint>> get endpointCatalog =>
+      replayEndpointCatalog(catalogController.stream, () async {
+        final error = catalogSnapshotError;
+        if (error != null) {
+          throw error;
+        }
+        return List<Endpoint>.of(catalog);
+      });
 
   /// Replaces the catalog and broadcasts it.
   void publishCatalog(List<Endpoint> next) {
     catalog = List<Endpoint>.of(next);
     catalogController.add(List<Endpoint>.of(catalog));
   }
+
+  /// The OS default capture or render moved: [captureId] becomes the default
+  /// capture Endpoint and [renderId] the default render Endpoint, each only
+  /// when given. The catalog is republished.
+  void publishDefaultChanged({String? captureId, String? renderId}) {
+    publishCatalog([
+      for (final endpoint in catalog)
+        switch (endpoint.isCapture ? captureId : renderId) {
+          final String id => _replaced(endpoint, osDefault: id == endpoint.id),
+          null => endpoint,
+        },
+    ]);
+  }
+
+  /// The OS moved the live route to [captureId] and [renderId]. Updates
+  /// [lastObservedRoute] and emits an [OsRouteChange] on [osRouteController],
+  /// without touching the catalog.
+  void publishRouteChanged({String? captureId, String? renderId}) {
+    observedRoute = PairingSnapshot(captureId: captureId, renderId: renderId);
+    osRouteController.add(
+      OsRouteChange(
+        captureId: captureId,
+        renderId: renderId,
+        generation: nativeGeneration,
+      ),
+    );
+  }
+
+  /// Endpoint [id] now reports [capabilities] (aec, ns, agc, form factor).
+  /// The catalog is republished.
+  void publishCapabilitiesChanged(
+    String id,
+    EndpointCapabilities capabilities,
+  ) {
+    publishCatalog([
+      for (final endpoint in catalog)
+        endpoint.id == id
+            ? _replaced(endpoint, capabilities: capabilities)
+            : endpoint,
+    ]);
+  }
+
+  Endpoint _replaced(
+    Endpoint endpoint, {
+    EndpointCapabilities? capabilities,
+    bool? osDefault,
+  }) => Endpoint(
+    id: endpoint.id,
+    name: endpoint.name,
+    routeClass: endpoint.routeClass,
+    isCapture: endpoint.isCapture,
+    pairId: endpoint.pairId,
+    capabilities: capabilities ?? endpoint.capabilities,
+    identityHints: endpoint.identityHints,
+    osDefault: osDefault ?? endpoint.osDefault,
+  );
 
   @override
   PairingSnapshot get lastObservedRoute => observedRoute;
@@ -494,16 +563,9 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
     if (!observeOnApply) {
       return;
     }
-    observedRoute = PairingSnapshot(
+    publishRouteChanged(
       captureId: selectedCaptureId,
       renderId: selectedRenderId,
-    );
-    osRouteController.add(
-      OsRouteChange(
-        captureId: selectedCaptureId,
-        renderId: selectedRenderId,
-        generation: nativeGeneration,
-      ),
     );
   }
 

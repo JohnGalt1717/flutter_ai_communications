@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 import 'package:logging/logging.dart';
@@ -41,8 +42,12 @@ final class FlutterAiCommunicationsLinux
   final MethodChannelScreenBackend _screen;
   final StreamController<IsolationEvent> _isolation =
       StreamController<IsolationEvent>.broadcast();
-  final StreamController<List<Endpoint>> _catalog =
-      StreamController<List<Endpoint>>.broadcast();
+  late final StreamController<List<Endpoint>> _catalog =
+      StreamController<List<Endpoint>>.broadcast(
+        onListen: _ensureCatalogWatch,
+        onCancel: _maybeStopCatalogWatch,
+      );
+  List<Endpoint>? _handedOut;
   final StreamController<CoverageHint> _path =
       StreamController<CoverageHint>.broadcast();
   final StreamController<OsRouteChange> _routes =
@@ -54,7 +59,6 @@ final class FlutterAiCommunicationsLinux
   NativeFormatReport _lastNativeFormats = const NativeFormatReport();
   StreamSubscription<void>? _catalogWatch;
   StreamSubscription<void>? _bluetoothWatch;
-  var _catalogListeners = 0;
   var _running = false;
   var _generation = 0;
   var _includeSound = false;
@@ -81,18 +85,11 @@ final class FlutterAiCommunicationsLinux
   }
 
   @override
-  Stream<List<Endpoint>> get endpointCatalog async* {
-    _catalogListeners++;
-    _ensureCatalogWatch();
-    try {
-      yield _enrichedCatalog();
-      unawaited(_prepareBluetoothCatalog());
-      yield* _catalog.stream;
-    } finally {
-      _catalogListeners--;
-      _maybeStopCatalogWatch();
-    }
-  }
+  Stream<List<Endpoint>> get endpointCatalog =>
+      replayEndpointCatalog(_catalog.stream, () async {
+        unawaited(_prepareBluetoothCatalog());
+        return _enrichedCatalog();
+      });
 
   @override
   Future<MicrophonePermission> requestMicrophonePermission() async =>
@@ -174,13 +171,11 @@ final class FlutterAiCommunicationsLinux
       _publishCatalog();
     });
     _bluetooth.startWatch();
-    _bluetoothWatch = _bluetooth.changes.listen((_) {
-      _publishCatalog();
-    });
+    _bluetoothWatch = _bluetooth.changes.listen((_) => _publishIfChanged());
   }
 
   void _maybeStopCatalogWatch() {
-    if (_running || _catalogListeners > 0) {
+    if (_running || _catalog.hasListener) {
       return;
     }
     _catalogWatch?.cancel();
@@ -194,18 +189,30 @@ final class FlutterAiCommunicationsLinux
   Future<void> _prepareBluetoothCatalog() async {
     try {
       await _bluetooth.prepare();
-      _publishCatalog();
+      _publishIfChanged();
     } on Object catch (error, stack) {
       _log.fine('Bluetooth identity prepare failed', error, stack);
     }
   }
 
-  List<Endpoint> _enrichedCatalog() {
-    return mergeBluetoothIdentity(_backend.enumerate(), _bluetooth.current());
+  /// Publishes the catalog only when the Bluetooth identity changed it.
+  void _publishIfChanged() {
+    final handedOut = _handedOut;
+    final next = _enrichedCatalog();
+    if (!listEquals(handedOut, next)) {
+      _publishCatalog(next);
+    }
   }
 
-  void _publishCatalog() {
-    _catalog.add(_enrichedCatalog());
+  List<Endpoint> _enrichedCatalog() {
+    return _handedOut = mergeBluetoothIdentity(
+      _backend.enumerate(),
+      _bluetooth.current(),
+    );
+  }
+
+  void _publishCatalog([List<Endpoint>? catalog]) {
+    _catalog.add(catalog ?? _enrichedCatalog());
     if (_running) {
       _emitObserved();
     }

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
+import 'package:flutter_ai_communications_test_support/flutter_ai_communications_test_support.dart';
 import 'package:flutter_ai_communications_windows/flutter_ai_communications_windows.dart';
 import 'package:flutter_ai_communications_windows/src/route_class.dart';
 import 'package:flutter_ai_communications_windows/src/wasapi_backend.dart';
@@ -663,6 +664,18 @@ void main() {
       expect(seen.first.map((endpoint) => endpoint.id), contains('usb-in'));
     },
   );
+
+  // The backend double returns whatever osDefault the test gives it, so this
+  // proves the adapter's Dart side only. The real WASAPI enumerate sets no
+  // osDefault (#141) and its callbacks may not fire (#140); neither runs here.
+  endpointCatalogContract(
+    'FlutterAiCommunicationsWindows over a backend double',
+    (initial) => _WindowsBackendHarness(initial).started(),
+    notApplicable: {
+      EndpointCatalogCase.observationForwarded:
+          'WASAPI has no begin/end observation depth; the adapter keeps the platform no-op',
+    },
+  );
 }
 
 final class _FixedConsent implements WindowsMicrophoneConsent {
@@ -737,9 +750,7 @@ final class _ConnectingBluetoothSource implements BluetoothIdentitySource {
   }
 }
 
-final class _BluetoothBackend
-    with DeviceWatchSupport
-    implements WasapiBackend {
+final class _BluetoothBackend with DeviceWatchSupport implements WasapiBackend {
   final _RecordingBackend _inner = _RecordingBackend();
 
   @override
@@ -812,9 +823,7 @@ final class _BluetoothBackend
   void dispose() => _inner.dispose();
 }
 
-final class _RecordingBackend
-    with DeviceWatchSupport
-    implements WasapiBackend {
+final class _RecordingBackend with DeviceWatchSupport implements WasapiBackend {
   PairingSnapshot bound = const PairingSnapshot();
   var failBind = false;
   var probeCalls = 0;
@@ -823,8 +832,7 @@ final class _RecordingBackend
   @override
   Stream<void> get deviceChanges => deviceEvents.stream;
 
-  @override
-  List<Endpoint> enumerate() => const [
+  List<Endpoint> catalog = const [
     Endpoint(
       id: 'usb-in',
       name: 'USB Headset',
@@ -854,6 +862,17 @@ final class _RecordingBackend
       pairId: windowsBuiltInPairId,
     ),
   ];
+
+  Object? enumerateError;
+
+  @override
+  List<Endpoint> enumerate() {
+    final error = enumerateError;
+    if (error != null) {
+      throw error;
+    }
+    return catalog;
+  }
 
   @override
   MicrophonePermission probePermission() {
@@ -928,4 +947,52 @@ final class _RecordingBackend
 
   @override
   void dispose() {}
+}
+
+/// Drives the Windows adapter through its backend double's device events, with
+/// the graph started first as a live Session has it.
+final class _WindowsBackendHarness extends EndpointCatalogHarness {
+  _WindowsBackendHarness(List<Endpoint> initial)
+    : this._(initial, _RecordingBackend()..catalog = List.of(initial));
+
+  _WindowsBackendHarness._(super.initial, this.backend)
+    : platform = FlutterAiCommunicationsWindows(backend: backend);
+
+  final _RecordingBackend backend;
+
+  @override
+  final FlutterAiCommunicationsWindows platform;
+
+  Future<_WindowsBackendHarness> started() async {
+    await platform.startNative(captureId: 'usb-in', renderId: 'usb-out');
+    return this;
+  }
+
+  @override
+  Future<void> change(List<Endpoint> next) async {
+    catalog = List.of(next);
+    backend.enumerateError = null;
+    backend.catalog = List.of(next);
+    backend.deviceEvents.add(null);
+  }
+
+  @override
+  Future<void> changeRoute({String? captureId, String? renderId}) async {
+    backend.bound = PairingSnapshot(captureId: captureId, renderId: renderId);
+    backend.deviceEvents.add(null);
+  }
+
+  @override
+  List<String> get observationCalls => const [];
+
+  @override
+  Future<void> breakEnumerate() async {
+    backend.enumerateError = StateError('enumerate failed');
+  }
+
+  @override
+  Future<void> dispose() async {
+    await platform.stopNative();
+    await backend.deviceEvents.close();
+  }
 }
