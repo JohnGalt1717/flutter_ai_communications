@@ -9,9 +9,11 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <windows.h>
 
+#include "audio_device_watch.h"
 #include "camera_graph.h"
 #include "screen_graph.h"
 
@@ -93,6 +95,42 @@ class FlutterAiCommunicationsWindowsPlugin : public flutter::Plugin {
               event_sink_.reset();
               return nullptr;
             }));
+    // Core Audio endpoint changes, pushed: the watch queues what MMDevice's own
+    // thread reports and delivers it here, on the platform thread. Dart listens
+    // for as long as it wants the catalog and cancels to stop the watch.
+    audio_events_ =
+        std::make_unique<flutter::EventChannel<flutter::EncodableValue>>(
+            registrar->messenger(), "flutter_ai_communications/audio_devices",
+            &flutter::StandardMethodCodec::GetInstance());
+    audio_events_->SetStreamHandler(
+        std::make_unique<flutter::StreamHandlerFunctions<flutter::EncodableValue>>(
+            [this](const flutter::EncodableValue*,
+                   std::unique_ptr<flutter::EventSink<flutter::EncodableValue>>
+                       sink)
+                -> std::unique_ptr<
+                    flutter::StreamHandlerError<flutter::EncodableValue>> {
+              audio_sink_ = std::move(sink);
+              audio_watch_ = std::make_unique<AudioDeviceWatch>(
+                  [this](const std::vector<AudioDeviceWatch::Event>& events) {
+                    EmitAudioDevices(events);
+                  });
+              if (!audio_watch_->Start()) {
+                audio_watch_.reset();
+                audio_sink_.reset();
+                return std::make_unique<
+                    flutter::StreamHandlerError<flutter::EncodableValue>>(
+                    "audio_device_watch_failed",
+                    "The audio device watch could not start.", nullptr);
+              }
+              return nullptr;
+            },
+            [this](const flutter::EncodableValue*)
+                -> std::unique_ptr<
+                    flutter::StreamHandlerError<flutter::EncodableValue>> {
+              audio_watch_.reset();
+              audio_sink_.reset();
+              return nullptr;
+            }));
     window_proc_id_ = registrar_->RegisterTopLevelWindowProcDelegate(
         [this](HWND, UINT message, WPARAM, LPARAM)
             -> std::optional<LRESULT> {
@@ -104,6 +142,7 @@ class FlutterAiCommunicationsWindowsPlugin : public flutter::Plugin {
   }
 
   ~FlutterAiCommunicationsWindowsPlugin() override {
+    audio_watch_.reset();
     if (window_proc_id_.has_value()) {
       registrar_->UnregisterTopLevelWindowProcDelegate(*window_proc_id_);
     }
@@ -227,6 +266,26 @@ class FlutterAiCommunicationsWindowsPlugin : public flutter::Plugin {
     result->NotImplemented();
   }
 
+  // One message per burst: a default change is several notifications (one per
+  // role and flow) and Dart should see one change.
+  void EmitAudioDevices(const std::vector<AudioDeviceWatch::Event>& events) {
+    if (audio_sink_ == nullptr) {
+      return;
+    }
+    flutter::EncodableList list;
+    for (const auto& event : events) {
+      flutter::EncodableMap map;
+      map[flutter::EncodableValue("kind")] = flutter::EncodableValue(event.kind);
+      map[flutter::EncodableValue("deviceId")] =
+          flutter::EncodableValue(event.device_id);
+      map[flutter::EncodableValue("flow")] = flutter::EncodableValue(event.flow);
+      map[flutter::EncodableValue("role")] = flutter::EncodableValue(event.role);
+      map[flutter::EncodableValue("state")] =
+          flutter::EncodableValue(static_cast<int64_t>(event.state));
+      list.push_back(flutter::EncodableValue(map));
+    }
+    audio_sink_->Success(flutter::EncodableValue(list));
+  }
   void EmitCameraCatalog() {
     if (event_sink_ == nullptr) {
       return;
@@ -243,6 +302,9 @@ class FlutterAiCommunicationsWindowsPlugin : public flutter::Plugin {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   std::unique_ptr<flutter::EventChannel<flutter::EncodableValue>> events_;
   std::unique_ptr<flutter::EventSink<flutter::EncodableValue>> event_sink_;
+  std::unique_ptr<flutter::EventChannel<flutter::EncodableValue>> audio_events_;
+  std::unique_ptr<flutter::EventSink<flutter::EncodableValue>> audio_sink_;
+  std::unique_ptr<AudioDeviceWatch> audio_watch_;
   std::optional<int> window_proc_id_;
   CameraGraph camera_;
   ScreenGraph screen_;
