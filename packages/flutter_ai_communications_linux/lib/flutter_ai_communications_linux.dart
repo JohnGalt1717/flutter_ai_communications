@@ -80,7 +80,7 @@ final class FlutterAiCommunicationsLinux
   @override
   Future<List<Endpoint>> enumerateEndpoints() async {
     unawaited(_prepareBluetoothCatalog());
-    return _catalogUntilReady();
+    return _enrichedCatalog();
   }
 
   @override
@@ -198,15 +198,6 @@ final class FlutterAiCommunicationsLinux
       _backend.enumerate(),
       _bluetooth.current(),
     );
-  }
-
-  Future<List<Endpoint>> _catalogUntilReady() async {
-    var catalog = _enrichedCatalog();
-    for (var i = 0; i < 20 && catalog.isEmpty; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      catalog = _enrichedCatalog();
-    }
-    return catalog;
   }
 
   void _publishCatalog([List<Endpoint>? catalog]) {
