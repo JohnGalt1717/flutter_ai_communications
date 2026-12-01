@@ -391,6 +391,41 @@ void main() {
     expect(teslaOut.osDefault, isTrue);
   });
 
+  test(
+    'a headset connecting after the catalog was read renames its Endpoints',
+    () async {
+      final bluetooth = _ChangingBluetoothSource();
+      final adapter = FlutterAiCommunicationsLinux(
+        backend: _BluetoothBackend(),
+        bluetooth: bluetooth,
+      );
+      addTearDown(adapter.stopNative);
+      final seen = <List<Endpoint>>[];
+      final sub = adapter.endpointCatalog.listen(seen.add);
+      addTearDown(sub.cancel);
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        seen.last.firstWhere((e) => e.id == 'bt-in').identityHints,
+        isNot(contains('Tesla')),
+      );
+      bluetooth.connect(
+        const BluetoothIdentity(
+          name: 'Tesla Model Y',
+          classOfDevice: 0x420,
+          hints: ['Tesla'],
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        seen.last.firstWhere((e) => e.id == 'bt-in').identityHints,
+        contains('Tesla'),
+      );
+      expect(bluetooth.watching, isTrue);
+      await sub.cancel();
+      expect(bluetooth.watching, isFalse);
+    },
+  );
+
   test('car Class of Device is a car form factor', () {
     expect(linuxFormFactorFromClassOfDevice(0x420), EndpointFormFactor.car);
   });
@@ -418,16 +453,15 @@ void main() {
             '',
           );
         }
-        return ProcessResult(
-          0,
-          0,
-          's "Tesla Model Y"\n'
-              's "Tesla Model Y"\n'
-              's "A1:B2:C3:D4:E5:F6"\n'
-              'u 1056\n'
-              'a{qv} { 301 <[ay 2 0x2d 0x01]> }\n',
-          '',
-        );
+        final values = {
+          'Alias': 's "Tesla Model Y"\n',
+          'Name': 's "Tesla Model Y"\n',
+          'Address': 's "A1:B2:C3:D4:E5:F6"\n',
+          'Class': 'u 1056\n',
+          'ManufacturerData': 'a{qv} { 301 <[ay 2 0x2d 0x01]> }\n',
+        };
+        final value = values[args.last];
+        return ProcessResult(0, value == null ? 1 : 0, value ?? '', '');
       }
 
       final devices = await enumerateBluezDevices(runBusctl: run);
@@ -436,6 +470,33 @@ void main() {
       expect(devices.single.classOfDevice, 0x420);
       expect(devices.single.address, 'A1:B2:C3:D4:E5:F6');
       expect(devices.single.hints, ['Sony']);
+    },
+  );
+
+  test(
+    'a BLE device without Class or ManufacturerData is still listed',
+    () async {
+      Future<ProcessResult> run(List<String> args) async {
+        if (args.contains('tree')) {
+          return ProcessResult(
+            0,
+            0,
+            '/org/bluez/hci0/dev_C2_5A_42_B6_5F_3A\n',
+            '',
+          );
+        }
+        final values = {
+          'Alias': 's "CadMouse"\n',
+          'Address': 's "C2:5A:42:B6:5F:3A"\n',
+        };
+        final value = values[args.last];
+        return ProcessResult(0, value == null ? 1 : 0, value ?? '', '');
+      }
+
+      final devices = await enumerateBluezDevices(runBusctl: run);
+      expect(devices.single.name, 'CadMouse');
+      expect(devices.single.classOfDevice, 0);
+      expect(devices.single.hints, isEmpty);
     },
   );
 
@@ -680,7 +741,9 @@ final class _EmptyCatalogBackend
   void dispose() => _inner.dispose();
 }
 
-final class _ThrowingBluetoothSource implements BluetoothIdentitySource {
+final class _ThrowingBluetoothSource
+    with BluetoothWatchSupport
+    implements BluetoothIdentitySource {
   @override
   List<BluetoothIdentity> current() => const [];
 
@@ -688,7 +751,9 @@ final class _ThrowingBluetoothSource implements BluetoothIdentitySource {
   Future<void> prepare() async => throw StateError('bluetooth unavailable');
 }
 
-final class _PendingBluetoothSource implements BluetoothIdentitySource {
+final class _PendingBluetoothSource
+    with BluetoothWatchSupport
+    implements BluetoothIdentitySource {
   @override
   List<BluetoothIdentity> current() => const [];
 
@@ -696,7 +761,37 @@ final class _PendingBluetoothSource implements BluetoothIdentitySource {
   Future<void> prepare() => Completer<void>().future;
 }
 
-final class _FixedBluetoothSource implements BluetoothIdentitySource {
+final class _ChangingBluetoothSource
+    with BluetoothWatchSupport
+    implements BluetoothIdentitySource {
+  final _controller = StreamController<void>.broadcast();
+  List<BluetoothIdentity> _devices = const [];
+  var watching = false;
+
+  void connect(BluetoothIdentity identity) {
+    _devices = [identity];
+    _controller.add(null);
+  }
+
+  @override
+  List<BluetoothIdentity> current() => _devices;
+
+  @override
+  Future<void> prepare() async {}
+
+  @override
+  Stream<void> get changes => _controller.stream;
+
+  @override
+  void startWatch() => watching = true;
+
+  @override
+  void stopWatch() => watching = false;
+}
+
+final class _FixedBluetoothSource
+    with BluetoothWatchSupport
+    implements BluetoothIdentitySource {
   _FixedBluetoothSource(this._devices);
 
   final List<BluetoothIdentity> _devices;

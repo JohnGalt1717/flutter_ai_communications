@@ -1,7 +1,21 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 import 'package:logging/logging.dart';
+
+/// No-op change watch for sources that never change.
+mixin BluetoothWatchSupport {
+  /// Raised after identities were re-read because the source saw a change.
+  Stream<void> get changes => const Stream.empty();
+
+  /// Starts listening for [changes].
+  void startWatch() {}
+
+  /// Stops listening for [changes].
+  void stopWatch() {}
+}
 
 /// Cached Bluetooth identities. Denial or failure yields an empty list.
 abstract class BluetoothIdentitySource {
@@ -10,10 +24,21 @@ abstract class BluetoothIdentitySource {
 
   /// Enumerate BlueZ remembered/connected devices. No extra OS prompt.
   Future<void> prepare();
+
+  /// Raised after identities were re-read because the source saw a change.
+  Stream<void> get changes;
+
+  /// Starts listening for [changes].
+  void startWatch();
+
+  /// Stops listening for [changes].
+  void stopWatch();
 }
 
 /// No Bluetooth data. Pulse names only.
-final class EmptyBluetoothIdentitySource implements BluetoothIdentitySource {
+final class EmptyBluetoothIdentitySource
+    with BluetoothWatchSupport
+    implements BluetoothIdentitySource {
   /// Creates an empty source.
   const EmptyBluetoothIdentitySource();
 
@@ -82,17 +107,64 @@ List<int> parseBluezManufacturerCompanyIds(String raw) {
   return ids;
 }
 
+/// Property names whose change alters what we show for a device.
+const _identityKeys = ['Connected', 'Alias', 'Name', 'Class', 'Paired'];
+
+/// Whether a `gdbus monitor` line from `org.bluez` changes a device identity.
+///
+/// A device appearing or going away (`InterfacesAdded`, `InterfacesRemoved`),
+/// or one of its identity properties changing (`PropertiesChanged`). Signal
+/// noise such as RSSI updates is not a change.
+bool isBluezIdentityChange(String line) {
+  if (line.contains('InterfacesAdded') || line.contains('InterfacesRemoved')) {
+    return line.contains('org.bluez.Device1');
+  }
+  if (!line.contains("PropertiesChanged ('org.bluez.Device1'")) {
+    return false;
+  }
+  return _identityKeys.any((key) => line.contains("'$key'"));
+}
+
+/// BlueZ signal lines from `gdbus monitor`: an ordinary match on the system
+/// bus, so it needs no privilege (`busctl monitor` is denied to a user).
+Stream<String> bluezSignalLines() async* {
+  final gdbus = File('/usr/bin/gdbus').existsSync()
+      ? '/usr/bin/gdbus'
+      : 'gdbus';
+  final process = await Process.start(gdbus, [
+    'monitor',
+    '--system',
+    '--dest',
+    'org.bluez',
+  ]);
+  unawaited(process.stderr.drain<void>());
+  try {
+    yield* process.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter());
+  } finally {
+    process.kill();
+  }
+}
+
 /// BlueZ remembered/connected devices via `busctl`. No radio inquiry.
 final class BlueZBluetoothIdentitySource implements BluetoothIdentitySource {
-  /// Creates a source.
+  /// Creates a source. [signals] defaults to [bluezSignalLines].
   BlueZBluetoothIdentitySource({
     Future<List<BluetoothIdentity>> Function()? enumerate,
-  }) : _enumerate = enumerate ?? enumerateBluezDevices;
+    Stream<String> Function()? signals,
+  }) : _enumerate = enumerate ?? enumerateBluezDevices,
+       _signals = signals ?? bluezSignalLines;
 
   final Future<List<BluetoothIdentity>> Function() _enumerate;
+  final Stream<String> Function() _signals;
+  final StreamController<void> _changes = StreamController<void>.broadcast();
 
   List<BluetoothIdentity> _cache = const [];
   var _prepared = false;
+  StreamSubscription<String>? _watch;
+  var _refreshing = false;
+  var _dirty = false;
 
   @override
   List<BluetoothIdentity> current() => _cache;
@@ -103,6 +175,56 @@ final class BlueZBluetoothIdentitySource implements BluetoothIdentitySource {
       return;
     }
     _prepared = true;
+    await _read();
+  }
+
+  @override
+  Stream<void> get changes => _changes.stream;
+
+  @override
+  void startWatch() {
+    if (_watch != null) {
+      return;
+    }
+    _watch = _signals().listen(
+      (line) {
+        if (isBluezIdentityChange(line)) {
+          unawaited(_refresh());
+        }
+      },
+      onError: (Object error, StackTrace stack) {
+        _log.fine('BlueZ signal watch ended', error, stack);
+      },
+    );
+  }
+
+  @override
+  void stopWatch() {
+    unawaited(_watch?.cancel());
+    _watch = null;
+  }
+
+  /// Re-reads the devices. A change that arrives while a read runs asks for
+  /// one more read after it, so a burst of signals is one or two reads.
+  Future<void> _refresh() async {
+    if (_refreshing) {
+      _dirty = true;
+      return;
+    }
+    _refreshing = true;
+    try {
+      do {
+        _dirty = false;
+        await _read();
+        _prepared = true;
+        _changes.add(null);
+      } while (_dirty && _watch != null);
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  Future<void> _read() async {
     try {
       _cache = await _enumerate();
     } on Object catch (error, stack) {
@@ -113,6 +235,8 @@ final class BlueZBluetoothIdentitySource implements BluetoothIdentitySource {
 
   static final _log = Logger('LinuxBluetoothIdentity');
 }
+
+final _devicePath = RegExp(r'^/org/bluez/hci\d+/dev_[0-9A-Fa-f_]+$');
 
 /// Remembered BlueZ devices. Missing bluetoothd yields an empty list.
 Future<List<BluetoothIdentity>> enumerateBluezDevices({
@@ -129,66 +253,51 @@ Future<List<BluetoothIdentity>> enumerateBluezDevices({
       .toString()
       .split(RegExp(r'\r?\n'))
       .map((line) => line.trim())
-      .where((line) => line.contains('/dev_'))
+      // Device objects only: their GATT services, characteristics and
+      // descriptors are also under `/dev_...`.
+      .where((line) => _devicePath.hasMatch(line))
       .toList();
   if (paths.isEmpty) {
     return const [];
   }
-  final items = <BluetoothIdentity>[];
-  for (final path in paths) {
-    final identity = await _deviceAt(run, path);
-    if (identity != null) {
-      items.add(identity);
-    }
-  }
-  return items;
+  final devices = await Future.wait(paths.map((path) => _deviceAt(run, path)));
+  return [for (final identity in devices) ?identity];
 }
 
+/// One device. Each property is its own call: `busctl get-property` fails the
+/// whole call when any property is missing, and a BLE device has no `Class`.
 Future<BluetoothIdentity?> _deviceAt(
   Future<ProcessResult> Function(List<String> args) run,
   String path,
 ) async {
-  final result = await run([
-    '--system',
-    'get-property',
-    'org.bluez',
-    path,
-    'org.bluez.Device1',
-    'Alias',
-    'Name',
-    'Address',
-    'Class',
-    'ManufacturerData',
-  ]);
-  if (result.exitCode != 0) {
-    return null;
+  Future<String> property(String name) async {
+    final result = await run([
+      '--system',
+      'get-property',
+      'org.bluez',
+      path,
+      'org.bluez.Device1',
+      name,
+    ]);
+    return result.exitCode == 0 ? result.stdout.toString() : '';
   }
-  final blocks = result.stdout.toString().split(RegExp(r'\r?\n'));
-  var alias = '';
-  var name = '';
-  var address = '';
-  var classOfDevice = 0;
+
+  final values = await Future.wait([
+    property('Alias'),
+    property('Name'),
+    property('Address'),
+    property('Class'),
+    property('ManufacturerData'),
+  ]);
+  final alias = parseBusctlString(values[0]);
+  final name = parseBusctlString(values[1]);
+  final address = parseBusctlString(values[2]);
+  final classOfDevice = parseBusctlUint(values[3]);
   final hints = <String>[];
-  for (final line in blocks) {
-    final trimmed = line.trim();
-    if (trimmed.startsWith('s ')) {
-      final value = parseBusctlString(trimmed);
-      if (alias.isEmpty) {
-        alias = value;
-      } else if (name.isEmpty) {
-        name = value;
-      } else if (address.isEmpty) {
-        address = value;
-      }
-    } else if (trimmed.startsWith('u ')) {
-      classOfDevice = parseBusctlUint(trimmed);
-    } else if (trimmed.startsWith('a{qv}')) {
-      for (final id in parseBluezManufacturerCompanyIds(trimmed)) {
-        final hint = manufacturerHintFromCompanyId(id);
-        if (hint != null && !hints.contains(hint)) {
-          hints.add(hint);
-        }
-      }
+  for (final id in parseBluezManufacturerCompanyIds(values[4])) {
+    final hint = manufacturerHintFromCompanyId(id);
+    if (hint != null && !hints.contains(hint)) {
+      hints.add(hint);
     }
   }
   final advertised = alias.isNotEmpty ? alias : name;

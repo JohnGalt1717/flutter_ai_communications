@@ -53,6 +53,7 @@ final class FlutterAiCommunicationsLinux
   PairingSnapshot _observed = const PairingSnapshot();
   NativeFormatReport _lastNativeFormats = const NativeFormatReport();
   StreamSubscription<void>? _catalogWatch;
+  StreamSubscription<void>? _bluetoothWatch;
   var _catalogListeners = 0;
   var _running = false;
   var _generation = 0;
@@ -172,6 +173,10 @@ final class FlutterAiCommunicationsLinux
     _catalogWatch = _backend.deviceChanges.listen((_) {
       _publishCatalog();
     });
+    _bluetooth.startWatch();
+    _bluetoothWatch = _bluetooth.changes.listen((_) {
+      _publishCatalog();
+    });
   }
 
   void _maybeStopCatalogWatch() {
@@ -181,6 +186,9 @@ final class FlutterAiCommunicationsLinux
     _catalogWatch?.cancel();
     _catalogWatch = null;
     _backend.stopDeviceWatch();
+    unawaited(_bluetoothWatch?.cancel());
+    _bluetoothWatch = null;
+    _bluetooth.stopWatch();
   }
 
   Future<void> _prepareBluetoothCatalog() async {
