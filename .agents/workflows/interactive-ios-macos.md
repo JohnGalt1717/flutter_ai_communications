@@ -26,7 +26,7 @@ selection) and issues **#26**, **#92**, **#100**. Follow-up live proof:
 | --- | --- | --- |
 | #26 | open, `ready-for-human` | Physical iPhone speakerphone ↔ handset, AirPods before/during, explicit pick, interruption, Isolation, human loopback prove. macOS 20-cycle already receipted; re-run optional. |
 | #92 | open, `ready-for-human` | macOS #89 AirPods-after-start + mid-Session switch. iPhone #88 idle catalog + live list refresh. |
-| #100 | open, `ready-for-human` | Mac execution of #92 A2/A3. Optional pci built-in Pair smoke (C). Android A1 / video B are **out of this job**. |
+| #100 | open, `ready-for-human` | Mac execution of #92 A2/A3. Optional built-in Pair smoke (C). Android A1 / video B are **out of this job**. |
 | #93 | open, `ready-for-agent` | Manual: hot restart while catalog observation is held; idle must not leave a voice session. |
 | #94 / #95 | open, `ready-for-agent` | Code tickets. Do not treat this job as their implementation. Live proof only after those land. |
 
@@ -111,7 +111,7 @@ Record every row as `pass`, `fail`, `skipped=capability`, or
 
 | Row id | Issue | Human does | Agent asserts |
 | --- | --- | --- | --- |
-| `macos-pci-builtin` | #100 C | nothing extra | Built-in mic + speakers share one `built-in` Pair (pci transport) |
+| `macos-builtin-pair` | #100 C | nothing extra | Built-in mic + speakers (transport `bltn`) share one `built-in` Pair. A `pci` transport is not the built-in Pair (#122) |
 | `macos-airpods-start` | #92 A2 / #89 | AirPods default output in macOS Sound settings | After `lobby-enter` → `lobby-join`, playback still on AirPods; Desired = Applied = Observed; `capture-rms` live |
 | `macos-mid-session-switch` | #92 A2 / #89 | Pick built-in or USB in the Endpoints list | Route sticks after engine rebind; audible on the new render |
 | `macos-unplug-brio` | preference job | Unplug Brio after USB+Brio Apply | Render stays USB; capture walks to next listed mic |

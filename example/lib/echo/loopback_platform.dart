@@ -108,6 +108,10 @@ final class LoopbackCommunicationsPlatform
   }
 
   @override
+  bool get observesCapabilitiesAfterStart =>
+      inner.observesCapabilitiesAfterStart;
+
+  @override
   Future<void> beginCatalogObservation() => inner.beginCatalogObservation();
 
   @override

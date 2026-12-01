@@ -12,6 +12,7 @@ let package = Package(
     ],
     dependencies: [
         .package(name: "FlutterFramework", path: "../FlutterFramework"),
+        .package(path: "./MacRoutePolicy"),
     ],
     targets: [
         .target(
@@ -22,6 +23,7 @@ let package = Package(
             name: "flutter_ai_communications_macos",
             dependencies: [
                 .product(name: "FlutterFramework", package: "FlutterFramework"),
+                .product(name: "MacRoutePolicy", package: "MacRoutePolicy"),
                 "FacExceptionCatch",
             ]
         ),

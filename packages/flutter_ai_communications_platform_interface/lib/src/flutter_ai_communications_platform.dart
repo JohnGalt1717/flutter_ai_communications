@@ -65,6 +65,11 @@ abstract class FlutterAiCommunicationsPlatform extends PlatformInterface {
   /// Ends catalog observation. Must not tear down a live Session. Default no-op.
   Future<void> endCatalogObservation() async {}
 
+  /// Whether Endpoint capabilities (aec/ns/agc) are observed on the running
+  /// graph, so the catalog changes once [startNative] succeeds. The manager
+  /// enumerates again after start only when this is true. Defaults to false.
+  bool get observesCapabilitiesAfterStart => false;
+
   /// Live catalog updates. Defaults to a single [enumerateEndpoints] snapshot.
   Stream<List<Endpoint>> get endpointCatalog async* {
     yield await enumerateEndpoints();

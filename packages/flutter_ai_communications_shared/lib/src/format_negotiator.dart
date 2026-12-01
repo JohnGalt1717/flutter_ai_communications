@@ -1,5 +1,6 @@
 import 'audio_format.dart';
 import 'conversion_path.dart';
+import 'echo_guard.dart';
 
 /// Selects a verified Native Format from Endpoint capabilities.
 ///
@@ -130,7 +131,8 @@ final class FormatNegotiator {
   }
 }
 
-/// Native Formats accepted by the last start, reset, or Endpoint apply.
+/// Native Formats and Echo path accepted by the last start, reset, or Endpoint
+/// apply.
 final class NativeFormatReport {
   /// Creates a report.
   const NativeFormatReport({
@@ -139,6 +141,7 @@ final class NativeFormatReport {
     this.capturePath = ConversionPath.identity,
     this.playbackPath = ConversionPath.identity,
     this.failures = const [],
+    this.echoPath = EchoPath.unreported,
   });
 
   /// Negotiated Native capture Format.
@@ -155,6 +158,9 @@ final class NativeFormatReport {
 
   /// Candidates that did not initialize or were ranked out.
   final List<FormatCandidateFailure> failures;
+
+  /// Whether the graph cancels the Session's own render out of capture.
+  final EchoPath echoPath;
 
   /// Fills missing Native Formats from the Session edge Formats.
   ///
@@ -179,6 +185,7 @@ final class NativeFormatReport {
           ? ConversionPath.identity
           : negotiator.path(nativePlayback, playback),
       failures: failures,
+      echoPath: echoPath,
     );
   }
 }

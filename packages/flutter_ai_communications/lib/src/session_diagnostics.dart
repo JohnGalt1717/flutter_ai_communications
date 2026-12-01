@@ -48,6 +48,7 @@ final class SessionDiagnostics {
     this.captureConversionPath = ConversionPath.identity,
     this.playbackConversionPath = ConversionPath.identity,
     this.formatFailures = const [],
+    this.echoPath = EchoPath.unreported,
     this.acousticProfile,
     this.baselineStep,
     this.profileConfidence,
@@ -128,6 +129,10 @@ final class SessionDiagnostics {
   /// Native Format candidates rejected during negotiation.
   final List<FormatCandidateFailure> formatFailures;
 
+  /// Whether the native graph cancels the Session's own render out of
+  /// capture. Open means the Render gate applies while Noise cancelling is on.
+  final EchoPath echoPath;
+
   /// Acoustic profile for the current capture Endpoint.
   final AcousticProfile? acousticProfile;
 
@@ -187,6 +192,10 @@ abstract final class PipelineLog {
 
   /// Acoustic profile classified for the current capture Endpoint.
   static const String profileClassified = 'pipeline.profile.classified';
+
+  /// Effective echo config after native start, reset, or Endpoint apply: Echo
+  /// path, Render gate, Barge-in, and the Pair.
+  static const String echo = 'pipeline.echo.path';
 
   /// Native graph reset under the same Session.
   static const String nativeReset = 'pipeline.native.reset';

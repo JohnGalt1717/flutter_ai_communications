@@ -2,7 +2,8 @@ import 'package:flutter_ai_communications_shared/flutter_ai_communications_share
 
 /// Maps macOS device metadata to a [RouteClass].
 ///
-/// Built-in speakers/mics are speakerphone from transport `bltn` / `pci`.
+/// Built-in speakers/mics are speakerphone from transport `bltn`. A `pci`
+/// transport (a PCIe interface) is not built-in and falls through to wired.
 /// Do not classify speakerphone from display-name substrings (issue #90).
 RouteClass macosRouteClass({required String name, String transport = ''}) {
   final lowerName = name.toLowerCase();
@@ -18,7 +19,7 @@ RouteClass macosRouteClass({required String name, String transport = ''}) {
       lowerTransport.contains('usb')) {
     return RouteClass.wired;
   }
-  if (lowerTransport.contains('bltn') || lowerTransport.contains('pci')) {
+  if (lowerTransport.contains('bltn')) {
     return RouteClass.speakerphone;
   }
   return RouteClass.wired;
@@ -70,7 +71,8 @@ const macosBuiltInPairId = 'built-in';
 
 /// Pair identity from Core Audio hardware metadata (issue #90).
 ///
-/// - Transport `bltn` / `pci` → [macosBuiltInPairId]
+/// - Transport `bltn` → [macosBuiltInPairId]; a PCIe interface (`pci`) is its
+///   own device, never the built-in speakers' Pair
 /// - Bluetooth (`blue` / LE): UID with trailing `:input` / `:output` stripped
 /// - Otherwise: RelatedDevices clique UIDs sorted and joined with `|`
 String macosPairId({
@@ -85,7 +87,6 @@ String macosPairId({
   final deviceUid = uid.isEmpty ? id : uid;
   final lowerTransport = transport.toLowerCase();
   if (lowerTransport.contains('bltn') ||
-      lowerTransport.contains('pci') ||
       (lowerTransport.isEmpty && routeClass == RouteClass.speakerphone)) {
     return macosBuiltInPairId;
   }

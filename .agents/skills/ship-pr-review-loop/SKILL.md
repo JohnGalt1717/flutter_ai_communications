@@ -57,6 +57,8 @@ dart analyze
 (cd packages/<pkg> && flutter test)
 # iOS route policy when Swift policy/tests change:
 (cd packages/flutter_ai_communications_ios/ios/flutter_ai_communications_ios/IosRoutePolicy && swift test)
+# macOS route policy when Swift policy/tests change:
+(cd packages/flutter_ai_communications_macos/macos/flutter_ai_communications_macos/MacRoutePolicy && swift test)
 ```
 
 `dart fix --apply` is required, not optional. CI fails leftover dart-fix suggestions. Do not open a PR from obviously broken local state.

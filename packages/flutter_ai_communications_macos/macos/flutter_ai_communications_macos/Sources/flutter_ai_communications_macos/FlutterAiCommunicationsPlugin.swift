@@ -3,6 +3,7 @@ import AudioToolbox
 import CoreAudio
 import FacExceptionCatch
 import FlutterMacOS
+import MacRoutePolicy
 
 private enum MacAudioEngineError: LocalizedError {
   case routeFailed
@@ -30,7 +31,10 @@ extension FlutterAiCommunicationsPlugin {
 /// Isolation is unavailable on macOS. The Session still emits Isolation
 /// unavailable and raises the Sound floor. VoiceProcessingIO still needs the
 /// rendered playback reference on the same engine — separate AudioQueues were
-/// the Scribe speaker leak.
+/// the Scribe speaker leak. VoiceProcessingIO runs only when capture and
+/// render are the same hardware Pair (`MacVoiceProcessingPolicy`); any other
+/// duplex route reports an open Echo path and the Session applies its Render
+/// gate.
 public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
   private let methods = "flutter_ai_communications/methods"
   private let captureName = "flutter_ai_communications/capture"
@@ -47,6 +51,29 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
   private var generation = 0
   private var noiseCancelling = true
   private var voiceProcessingEnabled = false
+  /// What the running graph really has. `startEngine` and `stopGraph` write it
+  /// on `audioQueue`; the catalog and the start/select results read it on the
+  /// main thread, so every access takes `observedLock`.
+  private struct ObservedGraph {
+    var echoPath: MacVoiceProcessingPolicy.EchoPath?
+    var voiceProcessingCaptureUID: String?
+    var voiceProcessingRenderUID: String?
+  }
+  private let observedLock = NSLock()
+  private var observedGraph = ObservedGraph()
+  private var observed: ObservedGraph {
+    get {
+      observedLock.lock()
+      defer { observedLock.unlock() }
+      return observedGraph
+    }
+    set {
+      observedLock.lock()
+      defer { observedLock.unlock() }
+      observedGraph = newValue
+    }
+  }
+  private var captureHardwareRate: Double = 0
   private var queuedPlaybackFrames: AVAudioFramePosition = 0
   private var playbackFormat: AVAudioFormat?
   private var playbackConverter: AVAudioConverter?
@@ -59,7 +86,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
   private var isRebuildingGraph = false
   private let maxScheduledPlaybackBuffers = 12
   private let edgeSampleRate = 24_000.0
-  /// Engine stop/start stay off the UI thread (Fieldist MacOSAudioEngine).
+  /// Engine stop/start stay off the UI thread.
   private let audioQueue = DispatchQueue(
     label: "fac.macos.audio",
     qos: .userInitiated
@@ -242,7 +269,25 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
   }
 
   fileprivate func emitCatalogFromWatch() {
+    dropProcessingOfDevicesThatLeft()
     emitCatalog()
+  }
+
+  /// A device VoiceProcessingIO was bound to that left the device list is no
+  /// longer bound, even if it comes back under the same UID, so the catalog
+  /// must not keep reporting aec/ns/agc for it.
+  private func dropProcessingOfDevicesThatLeft() {
+    let present = Set(audioDeviceIDs().compactMap { stringProperty($0, kAudioDevicePropertyDeviceUID) })
+    observedLock.lock()
+    defer { observedLock.unlock() }
+    observedGraph.voiceProcessingCaptureUID = MacVoiceProcessingPolicy.stillBoundDeviceUID(
+      observedGraph.voiceProcessingCaptureUID,
+      presentUIDs: present
+    )
+    observedGraph.voiceProcessingRenderUID = MacVoiceProcessingPolicy.stillBoundDeviceUID(
+      observedGraph.voiceProcessingRenderUID,
+      presentUIDs: present
+    )
   }
 
   private func startDeviceWatch() {
@@ -400,7 +445,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     presentId(selectedRenderId) != nil || presentId(selectedCaptureId) == nil
   }
 
-  /// Fieldist `configureGraph`: stop before reset, 1ch tap before start, no
+  /// Graph configure order: stop before reset, 1ch tap before start, no
   /// `player.play()` here. Recreate only when the graph is cold or in-place
   /// configure fails.
   private func startEngine(recreate: Bool) throws {
@@ -449,8 +494,13 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     next.connect(next.mainMixerNode, to: next.outputNode, format: nil)
 
     if wantCapture {
-      applyVoiceProcessing(on: next)
+      applyVoiceProcessing(on: next, wantsPlayback: wantPlayback)
     }
+    let echoPath = MacVoiceProcessingPolicy.echoPath(
+      voiceProcessingEnabled: voiceProcessingEnabled,
+      wantsCapture: wantCapture,
+      wantsPlayback: wantPlayback
+    )
     if wantPlayback, let node = player {
       let hardware = next.outputNode.inputFormat(forBus: 0)
       if hardware.sampleRate > 0, hardware.channelCount > 0 {
@@ -503,6 +553,19 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     }
     queuedPlaybackFrames = 0
     scheduledPlaybackBuffers = 0
+    observed = ObservedGraph(
+      echoPath: echoPath,
+      voiceProcessingCaptureUID: voiceProcessingEnabled
+        ? coreDeviceUID(
+          ofEndpoint: selectedCaptureId,
+          defaultSelector: kAudioHardwarePropertyDefaultInputDevice
+        ) : nil,
+      voiceProcessingRenderUID: voiceProcessingEnabled
+        ? coreDeviceUID(
+          ofEndpoint: selectedRenderId,
+          defaultSelector: kAudioHardwarePropertyDefaultOutputDevice
+        ) : nil
+    )
     NSLog(
       "fac.audio graph running capture=%@/%@ render=%@/%@ vp=%d",
       selectedCaptureId ?? "",
@@ -510,6 +573,21 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       selectedRenderId ?? "",
       boundOutput ?? "",
       voiceProcessingEnabled ? 1 : 0
+    )
+    NSLog(
+      "%@",
+      MacAudioConfigLog.line(
+        noiseCancelling: noiseCancelling,
+        voiceProcessingEnabled: voiceProcessingEnabled,
+        echoPath: echoPath,
+        selectedCaptureId: selectedCaptureId,
+        boundCaptureId: boundInput,
+        selectedRenderId: selectedRenderId,
+        boundRenderId: boundOutput,
+        captureRate: wantCapture ? captureHardwareRate : 0,
+        renderRate: wantPlayback ? (playbackFormat?.sampleRate ?? 0) : 0,
+        edgeRate: edgeSampleRate
+      )
     )
   }
 
@@ -531,7 +609,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     captureConverterToRate = 0
   }
 
-  /// Fieldist `endSession` / `configureGraph` order: tap off, VP off,
+  /// Graph teardown order: tap off, VP off,
   /// player.stop, engine.stop. `reset()` only after stop, never on a live graph.
   private func stopGraph() {
     guard let engine else { return }
@@ -543,6 +621,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       try? engine.inputNode.setVoiceProcessingEnabled(false)
     }
     voiceProcessingEnabled = false
+    observed = ObservedGraph()
     player?.stop()
     var thrown: NSError?
     _ = FacTry({
@@ -570,12 +649,25 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     voiceProcessingEnabled = false
   }
 
-  /// Voice Processing on a USB composite (BRIO mic+camera) resets the
-  /// UVC function: AVCaptureSession starts, then AVErrorDeviceWasDisconnected.
-  private func applyVoiceProcessing(on engine: AVAudioEngine) {
-    let captureIsBuiltIn =
-      selectedCaptureId?.localizedCaseInsensitiveContains("BuiltIn") == true
-    guard noiseCancelling, captureIsBuiltIn else {
+  /// VoiceProcessingIO only for a same-device Pair (`MacVoiceProcessingPolicy`).
+  /// A mic-only USB composite (BRIO mic+camera) never has a render partner, so
+  /// it never gets it: Voice Processing there resets the UVC function
+  /// (AVCaptureSession starts, then AVErrorDeviceWasDisconnected).
+  private func applyVoiceProcessing(on engine: AVAudioEngine, wantsPlayback: Bool) {
+    let enable = MacVoiceProcessingPolicy.shouldEnableVoiceProcessing(
+      noiseCancelling: noiseCancelling,
+      wantsCapture: true,
+      wantsPlayback: wantsPlayback,
+      capturePairId: pairIdentity(
+        ofEndpoint: selectedCaptureId,
+        defaultSelector: kAudioHardwarePropertyDefaultInputDevice
+      ),
+      renderPairId: pairIdentity(
+        ofEndpoint: selectedRenderId,
+        defaultSelector: kAudioHardwarePropertyDefaultOutputDevice
+      )
+    )
+    guard enable else {
       if engine.inputNode.isVoiceProcessingEnabled {
         try? engine.inputNode.setVoiceProcessingEnabled(false)
       }
@@ -622,7 +714,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       return
     }
     let processed = node.outputFormat(forBus: 0)
-    // Fieldist: 1ch tap only. A stereo fallback here is what Join logged as
+    // 1ch tap only. A stereo fallback here logged
     // rate=44100 ch=2 then -10868 on engine.start().
     let oneChannel = captureTapFormat(
       inputFormat: processed,
@@ -639,6 +731,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       }, &thrown)
       if ok {
         captureTapInstalled = true
+        captureHardwareRate = tapFormat?.sampleRate ?? processed.sampleRate
         NSLog(
           "fac.audio tap installed rate=%.0f ch=%u",
           tapFormat?.sampleRate ?? processed.sampleRate,
@@ -672,6 +765,9 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
 
   private func startedFormatMap() -> [String: Any] {
     var map: [String: Any] = ["status": "started"]
+    if let echoPath = observed.echoPath {
+      map["echoPath"] = echoPath.rawValue
+    }
     if wantsCapture() {
       map["nativeCaptureFormat"] = formatMap(sampleRate: edgeSampleRate)
     }
@@ -896,7 +992,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
         self.scheduledPlaybackBuffers = max(0, self.scheduledPlaybackBuffers - 1)
       }
     }
-    // Fieldist: player.play() on the method-channel thread after an IO cycle.
+    // player.play() runs on the method-channel thread after an IO cycle.
     // Calling it during configureGraph throws "player did not see an IO cycle".
     if !player.isPlaying {
       var thrown: NSError?
@@ -919,14 +1015,13 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
   ) {
     let sameCapture = captureId == nil || captureId == selectedCaptureId
     let sameRender = renderId == nil || renderId == selectedRenderId
-    if running, sameCapture, sameRender {
-      result(startedFormatMap())
-      return
-    }
     if let captureId { selectedCaptureId = captureId }
     if let renderId { selectedRenderId = renderId }
-    guard running else {
-      result(startedFormatMap())
+    guard running, !(sameCapture && sameRender) else {
+      // Report after any rebuild already queued, never the graph it replaces.
+      audioQueue.async { [weak self] in
+        DispatchQueue.main.async { result(self?.startedFormatMap()) }
+      }
       return
     }
     let recreate = engine == nil
@@ -954,6 +1049,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
         }
       }
       DispatchQueue.main.async {
+        self.emitCatalog()
         self.emitRoute()
         self.emitIsolation()
         result(self.startedFormatMap())
@@ -961,10 +1057,14 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     }
   }
 
+  /// aec/ns/agc are what the running graph really has: VoiceProcessingIO is
+  /// bound to this Endpoint's device. An idle catalog, or a route VoiceProcessingIO
+  /// is not on, reports false.
   private func enumerateEndpoints() -> [[String: Any]] {
     var items: [[String: Any]] = []
     let defaultIn = defaultDeviceID(kAudioHardwarePropertyDefaultInputDevice)
     let defaultOut = defaultDeviceID(kAudioHardwarePropertyDefaultOutputDevice)
+    let graph = observed
     for id in audioDeviceIDs() {
       let name = stringProperty(id, kAudioObjectPropertyName) ?? "Endpoint"
       let uid = stringProperty(id, kAudioDevicePropertyDeviceUID) ?? "\(id)"
@@ -974,12 +1074,10 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
         continue
       }
       let route = routeClass(name: name, transport: transport)
-      let pairId = pairIdentity(
-        route: route,
+      let pairId = MacVoiceProcessingPolicy.pairIdentity(
         uid: uid,
-        name: name,
         transport: transport,
-        deviceID: id
+        relatedUIDs: { self.relatedDeviceUIDs(id) }
       )
       let hasInput = hasStreams(id, scope: kAudioDevicePropertyScopeInput)
       let hasOutput = hasStreams(id, scope: kAudioDevicePropertyScopeOutput)
@@ -991,6 +1089,10 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
             route,
             true,
             pairId,
+            processing: MacVoiceProcessingPolicy.observedProcessing(
+              deviceUID: uid,
+              voiceProcessingDeviceUID: graph.voiceProcessingCaptureUID
+            ),
             osDefault: id == defaultIn
           )
         )
@@ -1004,6 +1106,10 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
             route,
             false,
             pairId,
+            processing: MacVoiceProcessingPolicy.observedProcessing(
+              deviceUID: uid,
+              voiceProcessingDeviceUID: graph.voiceProcessingRenderUID
+            ),
             osDefault: id == defaultOut
           )
         )
@@ -1018,6 +1124,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     _ route: String,
     _ capture: Bool,
     _ pairId: String,
+    processing: MacVoiceProcessingPolicy.Processing,
     osDefault: Bool = false
   ) -> [String: Any] {
     [
@@ -1029,9 +1136,9 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       "osDefault": NSNumber(value: osDefault),
       "capabilities": [
         "formFactor": "unknown",
-        "aec": false,
-        "ns": false,
-        "agc": false,
+        "aec": processing.aec,
+        "ns": processing.ns,
+        "agc": processing.agc,
         "carConnected": false,
       ],
     ]
@@ -1082,6 +1189,43 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     }
     node.auAudioUnit.setValue(NSNumber(value: deviceID), forKey: "deviceID")
     return uid
+  }
+
+  /// The Core Audio device an Endpoint id resolves to. A nil id and the
+  /// `built-in-*` ids are the OS default, as in `bindDevice`.
+  private func coreDevice(
+    ofEndpoint endpointId: String?,
+    defaultSelector: AudioObjectPropertySelector
+  ) -> AudioDeviceID? {
+    if let endpointId, !endpointId.isEmpty, endpointId != "built-in-in", endpointId != "built-in-out" {
+      return deviceID(forUID: coreUID(endpointId))
+    }
+    return defaultDeviceID(defaultSelector)
+  }
+
+  private func coreDeviceUID(
+    ofEndpoint endpointId: String?,
+    defaultSelector: AudioObjectPropertySelector
+  ) -> String? {
+    coreDevice(ofEndpoint: endpointId, defaultSelector: defaultSelector)
+      .flatMap { stringProperty($0, kAudioDevicePropertyDeviceUID) }
+  }
+
+  /// Pair identity of the Core Audio device an Endpoint id resolves to.
+  private func pairIdentity(
+    ofEndpoint endpointId: String?,
+    defaultSelector: AudioObjectPropertySelector
+  ) -> String? {
+    guard let device = coreDevice(ofEndpoint: endpointId, defaultSelector: defaultSelector),
+      let uid = stringProperty(device, kAudioDevicePropertyDeviceUID)
+    else {
+      return nil
+    }
+    return MacVoiceProcessingPolicy.pairIdentity(
+      uid: uid,
+      transport: transportName(device),
+      relatedUIDs: { self.relatedDeviceUIDs(device) }
+    )
   }
 
   private func coreUID(_ endpointId: String) -> String {
@@ -1246,30 +1390,10 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       return "wired"
     }
     // Built-in from transport only — do not classify from display-name words (issue #90).
-    if t.contains("bltn") || t.contains("pci") {
+    if t.contains("bltn") {
       return "speakerphone"
     }
     return "wired"
-  }
-
-  /// Pair key from Core Audio hardware metadata (issue #90).
-  private func pairIdentity(route: String, uid: String, name _: String, transport: String, deviceID: AudioDeviceID) -> String {
-    let t = transport.lowercased()
-    if t.contains("bltn") || t.contains("pci") || (t.isEmpty && route == "speakerphone") {
-      return "built-in"
-    }
-    if t.contains("blue") || t.contains("blea") {
-      if uid.hasSuffix(":input") {
-        return String(uid.dropLast(":input".count))
-      }
-      if uid.hasSuffix(":output") {
-        return String(uid.dropLast(":output".count))
-      }
-      return uid
-    }
-    var clique = relatedDeviceUIDs(deviceID)
-    clique.insert(uid)
-    return clique.sorted().joined(separator: "|")
   }
 
   /// `kAudioDevicePropertyRelatedDevices` clique UIDs.

@@ -22,6 +22,19 @@ void main() {
     FlutterAiCommunicationsPlatform.debugReset();
   });
 
+  test('the native plugin observes capabilities after start', () {
+    expect(
+      FlutterAiCommunicationsMacos().observesCapabilitiesAfterStart,
+      isTrue,
+    );
+    expect(
+      FlutterAiCommunicationsMacos(
+        backend: _RecordingBackend(),
+      ).observesCapabilitiesAfterStart,
+      isFalse,
+    );
+  });
+
   test('macOS Isolation is unavailable', () {
     final adapter = FlutterAiCommunicationsMacos(backend: _RecordingBackend());
     expect(adapter.lastIsolation.state, IsolationState.unavailable);
@@ -74,31 +87,35 @@ void main() {
     );
   });
 
-  test('built-in speakers pair as speakerphone from transport pci (#96 #97)', () {
+  test('a pci transport is a wired device with its own Pair (#122)', () {
     expect(
       macosRouteClass(name: 'Built-in Microphone', transport: 'pci'),
-      RouteClass.speakerphone,
+      RouteClass.wired,
     );
+    String pair(String uid, {List<String> related = const []}) => macosPairId(
+      routeClass: RouteClass.wired,
+      id: uid,
+      name: 'PCIe Interface',
+      uid: uid,
+      transport: 'pci',
+      relatedUids: related,
+    );
+    final builtInSpeakers = macosPairId(
+      routeClass: RouteClass.speakerphone,
+      id: 'BuiltInSpeakerDevice',
+      name: 'MacBook Pro Speakers',
+      uid: 'BuiltInSpeakerDevice',
+      transport: 'bltn',
+    );
+
+    // The card's input and output are one Pair; the speakers are another.
     expect(
-      macosPairId(
-        routeClass: RouteClass.speakerphone,
-        id: 'AppleHDAEngineInput:1',
-        name: 'Built-in Microphone',
-        uid: 'AppleHDAEngineInput:1',
-        transport: 'pci',
-      ),
-      macosBuiltInPairId,
+      pair('PcieInput', related: ['PcieOutput']),
+      pair('PcieOutput', related: ['PcieInput']),
     );
-    expect(
-      macosPairId(
-        routeClass: RouteClass.speakerphone,
-        id: 'AppleHDAEngineOutput:1',
-        name: 'Built-in Output',
-        uid: 'AppleHDAEngineOutput:1',
-        transport: 'pci',
-      ),
-      macosBuiltInPairId,
-    );
+    expect(pair('PcieInput', related: ['PcieOutput']), 'PcieInput|PcieOutput');
+    expect(pair('PcieInput'), isNot(builtInSpeakers));
+    expect(builtInSpeakers, macosBuiltInPairId);
   });
 
   test('USB name containing speaker stays wired, not built-in', () {

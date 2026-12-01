@@ -63,6 +63,11 @@ final class FlutterAiCommunicationsMacos
   @override
   String get platformName => 'macos';
 
+  /// The native plugin reports aec/ns/agc for the devices VoiceProcessingIO is
+  /// bound to on the running graph.
+  @override
+  bool get observesCapabilitiesAfterStart => _channel != null;
+
   @override
   IsolationEvent get lastIsolation => _channel?.lastIsolation ?? _lastIsolation;
 

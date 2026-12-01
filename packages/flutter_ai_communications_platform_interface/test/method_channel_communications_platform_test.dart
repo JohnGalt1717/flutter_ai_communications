@@ -251,6 +251,52 @@ void main() {
     ]);
   });
 
+  test('startNative map reports the Echo path the graph has', () async {
+    for (final (wire, expected) in [
+      ('cancelled', EchoPath.cancelled),
+      ('open', EchoPath.open),
+    ]) {
+      messenger.setMockMethodCallHandler(methods, (call) async {
+        calls.add(call);
+        return call.method == 'startNative'
+            ? {'status': 'started', 'echoPath': wire}
+            : null;
+      });
+      expect(await platform.startNative(), NativeGraphStart.started);
+      expect(platform.lastNativeFormats.echoPath, expected);
+    }
+  });
+
+  test('startNative map without an Echo path is unreported', () async {
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      calls.add(call);
+      return call.method == 'startNative' ? {'status': 'started'} : null;
+    });
+    expect(await platform.startNative(), NativeGraphStart.started);
+    expect(platform.lastNativeFormats.echoPath, EchoPath.unreported);
+  });
+
+  test('startNative map with an unknown Echo path is refused', () async {
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      calls.add(call);
+      return call.method == 'startNative'
+          ? {'status': 'started', 'echoPath': 'half'}
+          : null;
+    });
+    await expectLater(platform.startNative(), throwsFormatException);
+  });
+
+  test('selectEndpoints map re-adopts the Echo path', () async {
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      calls.add(call);
+      return call.method == 'selectEndpoints'
+          ? {'status': 'started', 'echoPath': 'open'}
+          : null;
+    });
+    await platform.selectEndpoints(captureId: 'brio-in', renderId: 'usb-out');
+    expect(platform.lastNativeFormats.echoPath, EchoPath.open);
+  });
+
   test('selectEndpoints map re-adopts Native Formats', () async {
     messenger.setMockMethodCallHandler(methods, (call) async {
       calls.add(call);
