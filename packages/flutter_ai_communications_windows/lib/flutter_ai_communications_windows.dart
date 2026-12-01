@@ -57,8 +57,12 @@ final class FlutterAiCommunicationsWindows
   final WindowsScreenConsent _screenConsent;
   final StreamController<IsolationEvent> _isolation =
       StreamController<IsolationEvent>.broadcast();
-  final StreamController<List<Endpoint>> _catalog =
-      StreamController<List<Endpoint>>.broadcast();
+  late final StreamController<List<Endpoint>> _catalog =
+      StreamController<List<Endpoint>>.broadcast(
+        onListen: _ensureCatalogWatch,
+        onCancel: _maybeStopCatalogWatch,
+      );
+  List<Endpoint>? _handedOut;
   final StreamController<CoverageHint> _path =
       StreamController<CoverageHint>.broadcast();
   final StreamController<OsRouteChange> _routes =
@@ -69,7 +73,6 @@ final class FlutterAiCommunicationsWindows
   PairingSnapshot _observed = const PairingSnapshot();
   NativeFormatReport _lastNativeFormats = const NativeFormatReport();
   StreamSubscription<void>? _catalogWatch;
-  var _catalogListeners = 0;
   var _running = false;
   var _generation = 0;
 
@@ -95,18 +98,8 @@ final class FlutterAiCommunicationsWindows
   }
 
   @override
-  Stream<List<Endpoint>> get endpointCatalog async* {
-    _catalogListeners++;
-    _ensureCatalogWatch();
-    try {
-      yield _enrichedCatalog();
-      unawaited(_prepareBluetoothCatalog());
-      yield* _catalog.stream;
-    } finally {
-      _catalogListeners--;
-      _maybeStopCatalogWatch();
-    }
-  }
+  Stream<List<Endpoint>> get endpointCatalog =>
+      replayEndpointCatalog(_catalog.stream, enumerateEndpoints);
 
   @override
   Future<MicrophonePermission> requestMicrophonePermission() async {
@@ -213,7 +206,7 @@ final class FlutterAiCommunicationsWindows
   }
 
   void _maybeStopCatalogWatch() {
-    if (_running || _catalogListeners > 0) {
+    if (_running || _catalog.hasListener) {
       return;
     }
     _catalogWatch?.cancel();
@@ -223,10 +216,11 @@ final class FlutterAiCommunicationsWindows
 
   Future<void> _prepareBluetoothCatalog() async {
     try {
-      final before = _enrichedCatalog();
       await _bluetooth.prepare();
-      if (!listEquals(before, _enrichedCatalog())) {
-        _publishCatalog();
+      final handedOut = _handedOut;
+      final next = _enrichedCatalog();
+      if (!listEquals(handedOut, next)) {
+        _publishCatalog(next);
       }
     } on Object catch (error, stack) {
       _log.fine('Bluetooth identity prepare failed', error, stack);
@@ -234,11 +228,14 @@ final class FlutterAiCommunicationsWindows
   }
 
   List<Endpoint> _enrichedCatalog() {
-    return mergeBluetoothIdentity(_backend.enumerate(), _bluetooth.current());
+    return _handedOut = mergeBluetoothIdentity(
+      _backend.enumerate(),
+      _bluetooth.current(),
+    );
   }
 
-  void _publishCatalog() {
-    _catalog.add(_enrichedCatalog());
+  void _publishCatalog([List<Endpoint>? catalog]) {
+    _catalog.add(catalog ?? _enrichedCatalog());
     if (_running) {
       _emitObserved();
     }

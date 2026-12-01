@@ -2,12 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fake_communications_platform.dart';
-import 'flutter_ai_communications_platform.dart';
-import 'platform_events.dart';
 
 /// One behavior of the `endpointCatalog` contract (ADR-0034).
 enum EndpointCatalogCase {
@@ -32,8 +29,13 @@ enum EndpointCatalogCase {
   /// Two subscribers each get the replay and every change.
   twoSubscribers,
 
-  /// Repeated begin and end are forwarded, and end without begin is harmless.
-  observationDepth,
+  /// Repeated begin and end do not throw, end without begin is harmless, and
+  /// the stream carries the replay and changes after them.
+  observationHarmless,
+
+  /// Every begin and end reaches the adapter's source, in order and one for
+  /// one, so a platform that counts depth stays balanced.
+  observationForwarded,
 
   /// Nothing is pushed while nothing changes.
   quiet,
@@ -88,12 +90,14 @@ abstract class EndpointCatalogHarness {
   }
 
   /// The `begin` and `end` observation calls the adapter's source received, in
-  /// order. Null when the adapter keeps no such record.
-  List<String>? get observationCalls => null;
+  /// order. An adapter whose platform has no observation depth returns an empty
+  /// list and lists [EndpointCatalogCase.observationForwarded] as not
+  /// applicable.
+  List<String> get observationCalls;
 
-  /// Makes the adapter's next first enumerate fail. Null when its snapshot
-  /// cannot fail.
-  Future<void> Function()? get failEnumerate => null;
+  /// Makes the adapter's enumerate of the OS catalog throw until the next
+  /// [change], which is the OS recovering.
+  Future<void> breakEnumerate();
 
   /// Releases the adapter and the drivers.
   Future<void> dispose();
@@ -126,6 +130,7 @@ final class FakeEndpointCatalogHarness extends EndpointCatalogHarness {
   @override
   Future<void> change(List<Endpoint> next) async {
     catalog = List.of(next);
+    platform.catalogSnapshotError = null;
     platform.publishCatalog(next);
   }
 
@@ -159,6 +164,11 @@ final class FakeEndpointCatalogHarness extends EndpointCatalogHarness {
   ];
 
   @override
+  Future<void> breakEnumerate() async {
+    platform.catalogSnapshotError = StateError('enumerate failed');
+  }
+
+  @override
   Future<void> dispose() => platform.dispose();
 }
 
@@ -179,7 +189,6 @@ final class MethodChannelEndpointCatalogHarness extends EndpointCatalogHarness {
       switch (call.method) {
         case 'enumerateEndpoints':
           if (_failEnumerate) {
-            _failEnumerate = false;
             throw PlatformException(code: 'enumerateFailed');
           }
           return [for (final endpoint in catalog) _wire(endpoint)];
@@ -217,6 +226,7 @@ final class MethodChannelEndpointCatalogHarness extends EndpointCatalogHarness {
   @override
   Future<void> change(List<Endpoint> next) async {
     catalog = List.of(next);
+    _failEnumerate = false;
     await _push('catalog', [for (final endpoint in next) _wire(endpoint)]);
   }
 
@@ -229,8 +239,7 @@ final class MethodChannelEndpointCatalogHarness extends EndpointCatalogHarness {
   List<String> get observationCalls => List.of(_observation);
 
   @override
-  Future<void> Function() get failEnumerate =>
-      () async => _failEnumerate = true;
+  Future<void> breakEnumerate() async => _failEnumerate = true;
 
   Future<void> _push(String type, Object? payload) async {
     final sink = _sink;
@@ -319,6 +328,24 @@ const _headsetCapabilities = EndpointCapabilities(
   formFactor: EndpointFormFactor.headset,
 );
 
+/// A contract case an adapter does not satisfy today.
+///
+/// The case runs. It must fail on the expectation whose `reason` contains
+/// [failsAt]; any other failure, and any error from building the harness, is a
+/// real failure. When the case passes, the test fails and asks for this entry
+/// to be removed, so the entry leaves with the fix.
+final class KnownFailing {
+  /// Names the [issue] that fixes the case and the expectation it fails at.
+  const KnownFailing(this.issue, {required this.failsAt});
+
+  /// The issue that fixes the case, for example `#135`.
+  final String issue;
+
+  /// Text from the `reason` of the expectation the case fails at.
+  final String failsAt;
+}
+
+/// Builds a harness whose OS catalog starts as [initial].
 typedef EndpointCatalogHarnessFactory =
     Future<EndpointCatalogHarness> Function(List<Endpoint> initial);
 
@@ -347,7 +374,7 @@ void _expectReplayThenChanges(
   List<List<Endpoint>> seen,
   List<List<Endpoint>> expected,
 ) {
-  expect(seen, isNotEmpty);
+  expect(seen, isNotEmpty, reason: 'a replay arrives');
   expect(seen.first, expected.first, reason: 'replay comes first');
   expect(seen.last, expected.last, reason: 'the last change is the last event');
   var at = 0;
@@ -360,14 +387,15 @@ void _expectReplayThenChanges(
 
 /// Registers the `endpointCatalog` contract (ADR-0034) for one adapter.
 ///
-/// [create] builds a harness whose OS catalog starts as the given list. A
-/// [knownFailing] case runs and must fail with a test failure; its value names
-/// the issue that fixes it. The case fails loudly when it starts to pass, so
-/// the entry leaves with the fix and a gap is never skipped or weakened.
+/// [create] builds a harness whose OS catalog starts as the given list. Every
+/// case runs and asserts. A case the adapter fails today is in [knownFailing].
+/// A case that cannot apply to the platform is in [notApplicable] with the
+/// reason; it is reported as skipped with that reason.
 void endpointCatalogContract(
   String adapter,
   EndpointCatalogHarnessFactory create, {
-  Map<EndpointCatalogCase, String> knownFailing = const {},
+  Map<EndpointCatalogCase, KnownFailing> knownFailing = const {},
+  Map<EndpointCatalogCase, String> notApplicable = const {},
 }) {
   group('endpointCatalog contract: $adapter', () {
     void contractCase(
@@ -375,31 +403,49 @@ void endpointCatalogContract(
       String name,
       Future<void> Function(EndpointCatalogHarnessFactory open) body,
     ) {
-      final issue = knownFailing[which];
-      test(issue == null ? name : 'KNOWN FAILING ($issue): $name', () async {
-        final harnesses = <EndpointCatalogHarness>[];
-        Future<EndpointCatalogHarness> open(List<Endpoint> initial) async {
-          final harness = await create(initial);
-          harnesses.add(harness);
-          return harness;
-        }
-
-        addTearDown(() async {
-          for (final harness in harnesses) {
-            await harness.dispose();
+      final known = knownFailing[which];
+      final reasonSkipped = notApplicable[which];
+      test(
+        known == null ? name : 'KNOWN FAILING (${known.issue}): $name',
+        () async {
+          final harnesses = <EndpointCatalogHarness>[];
+          Future<EndpointCatalogHarness> open(List<Endpoint> initial) async {
+            try {
+              final harness = await create(initial);
+              harnesses.add(harness);
+              return harness;
+            } on Object catch (error, stack) {
+              Error.throwWithStackTrace(
+                StateError('The harness could not be built: $error'),
+                stack,
+              );
+            }
           }
-        });
-        if (issue == null) {
-          await body(open);
-          return;
-        }
-        try {
-          await body(open);
-        } on TestFailure {
-          return;
-        }
-        fail('${which.name} now passes. Remove it from knownFailing ($issue).');
-      });
+
+          addTearDown(() async {
+            for (final harness in harnesses) {
+              await harness.dispose();
+            }
+          });
+          if (known == null) {
+            await body(open);
+            return;
+          }
+          try {
+            await body(open);
+          } on TestFailure catch (failure) {
+            if (failure.message?.contains(known.failsAt) ?? false) {
+              return;
+            }
+            rethrow;
+          }
+          fail(
+            '${which.name} now passes. Remove it from knownFailing '
+            '(${known.issue}).',
+          );
+        },
+        skip: reasonSkipped == null ? null : 'not applicable: $reasonSkipped',
+      );
     }
 
     contractCase(
@@ -409,8 +455,12 @@ void endpointCatalogContract(
         final harness = await open(_withBluetooth);
         final watch = _Watch(harness.platform.endpointCatalog);
         await _settle();
-        expect(watch.seen, isNotEmpty);
-        expect(watch.seen.first, _withBluetooth);
+        expect(watch.seen, isNotEmpty, reason: 'a replay arrives');
+        expect(
+          watch.seen.first,
+          _withBluetooth,
+          reason: 'the replay is the current catalog',
+        );
       },
     );
 
@@ -455,6 +505,7 @@ void endpointCatalogContract(
               if (endpoint.osDefault) endpoint.id,
           ],
           ['built-in-in', 'built-in-out'],
+          reason: 'the harness moved the default',
         );
         _expectReplayThenChanges(watch.seen, [_withBluetooth, next]);
       },
@@ -474,11 +525,23 @@ void endpointCatalogContract(
           renderId: 'built-in-out',
         );
         await _settle();
-        expect(routes, isNotEmpty);
-        expect(routes.last.captureId, 'built-in-in');
-        expect(routes.last.renderId, 'built-in-out');
-        expect(harness.platform.lastObservedRoute.captureId, 'built-in-in');
-        expect(harness.platform.lastObservedRoute.renderId, 'built-in-out');
+        expect(
+          routes,
+          isNotEmpty,
+          reason: 'osRouteChanges delivers the route change',
+        );
+        expect(routes.last.captureId, 'built-in-in', reason: 'route capture');
+        expect(routes.last.renderId, 'built-in-out', reason: 'route render');
+        expect(
+          harness.platform.lastObservedRoute.captureId,
+          'built-in-in',
+          reason: 'lastObservedRoute capture',
+        );
+        expect(
+          harness.platform.lastObservedRoute.renderId,
+          'built-in-out',
+          reason: 'lastObservedRoute render',
+        );
       },
     );
 
@@ -495,6 +558,7 @@ void endpointCatalogContract(
         expect(
           next.firstWhere((e) => e.id == 'usb-in').capabilities,
           _headsetCapabilities,
+          reason: 'the harness changed the capability',
         );
         _expectReplayThenChanges(watch.seen, [_withBluetooth, next]);
       },
@@ -511,6 +575,11 @@ void endpointCatalogContract(
         await _settle();
         final second = _Watch(harness.platform.endpointCatalog);
         await _settle();
+        expect(
+          second.seen,
+          isNotEmpty,
+          reason: 'a late subscriber is replayed',
+        );
         expect(
           second.seen.first,
           _withBluetooth,
@@ -532,8 +601,8 @@ void endpointCatalogContract(
     );
 
     contractCase(
-      EndpointCatalogCase.observationDepth,
-      'begin and end observation are forwarded one for one and end alone is harmless',
+      EndpointCatalogCase.observationHarmless,
+      'repeated begin and end observation and an end alone are harmless',
       (open) async {
         final harness = await open(_withBluetooth);
         final platform = harness.platform;
@@ -542,10 +611,6 @@ void endpointCatalogContract(
         await platform.beginCatalogObservation();
         await platform.endCatalogObservation();
         await platform.endCatalogObservation();
-        final calls = harness.observationCalls;
-        if (calls != null) {
-          expect(calls, ['end', 'begin', 'begin', 'end', 'end']);
-        }
         final watch = _Watch(platform.endpointCatalog);
         await _settle();
         await harness.change(_withoutBluetooth);
@@ -554,6 +619,27 @@ void endpointCatalogContract(
           _withBluetooth,
           _withoutBluetooth,
         ]);
+      },
+    );
+
+    contractCase(
+      EndpointCatalogCase.observationForwarded,
+      'begin and end observation reach the source one for one, in order',
+      (open) async {
+        final harness = await open(_withBluetooth);
+        final platform = harness.platform;
+        await platform.endCatalogObservation();
+        await platform.beginCatalogObservation();
+        await platform.beginCatalogObservation();
+        await platform.endCatalogObservation();
+        await platform.endCatalogObservation();
+        expect(harness.observationCalls, [
+          'end',
+          'begin',
+          'begin',
+          'end',
+          'end',
+        ], reason: 'observation calls are forwarded');
       },
     );
 
@@ -574,18 +660,16 @@ void endpointCatalogContract(
       'a failed first enumerate is an error event and later changes still arrive',
       (open) async {
         final harness = await open(_withBluetooth);
-        final failNext = harness.failEnumerate;
-        if (failNext == null) {
-          return;
-        }
-        await failNext();
+        await harness.breakEnumerate();
         final watch = _Watch(harness.platform.endpointCatalog);
         await _settle();
-        expect(watch.errors, hasLength(1));
-        expect(watch.seen, isEmpty);
+        expect(watch.errors, hasLength(1), reason: 'one error event');
+        expect(watch.seen, isEmpty, reason: 'no catalog after a failure');
         await harness.change(_withoutBluetooth);
         await _settle();
-        expect(watch.seen, [_withoutBluetooth]);
+        expect(watch.seen, [
+          _withoutBluetooth,
+        ], reason: 'a later push still arrives');
       },
     );
   });

@@ -68,7 +68,10 @@ final class Session {
       _onHostCoverage,
       onError: _coverageController.addError,
     );
-    _catalogSub = platform.endpointCatalog.listen(_onCatalog);
+    _catalogSub = platform.endpointCatalog.listen(
+      _onCatalog,
+      onError: _onCatalogError,
+    );
     _cameraCatalogSub = platform.cameraCatalog.listen(
       _onCameraCatalog,
       onError: (_) {},
@@ -1455,6 +1458,17 @@ final class Session {
       return;
     }
     _cameraId = nextId;
+  }
+
+  /// A failed first enumerate is an error event (ADR-0034). The Session keeps
+  /// the catalog it has and applies the next push.
+  void _onCatalogError(Object error, StackTrace stack) {
+    _awaitingCatalogReplay = false;
+    _logger.warning(
+      PipelineLog.line(PipelineLog.catalog, {'result': 'enumerateFailed'}),
+      error,
+      stack,
+    );
   }
 
   void _onCatalog(List<Endpoint> catalog) {

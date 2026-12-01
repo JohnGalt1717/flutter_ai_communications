@@ -1,6 +1,6 @@
 import 'package:flutter_ai_communications_ios/flutter_ai_communications_ios.dart';
-import 'package:flutter_ai_communications_platform_interface/endpoint_catalog_contract.dart';
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
+import 'package:flutter_ai_communications_test_support/flutter_ai_communications_test_support.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

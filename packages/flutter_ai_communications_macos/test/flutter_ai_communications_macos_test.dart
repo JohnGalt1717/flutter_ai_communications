@@ -5,9 +5,9 @@ import 'package:flutter_ai_communications_macos/flutter_ai_communications_macos.
 import 'package:flutter_ai_communications_macos/src/audio_backend.dart';
 import 'package:flutter_ai_communications_macos/src/macos_voice_processing_policy.dart';
 import 'package:flutter_ai_communications_macos/src/route_class.dart';
-import 'package:flutter_ai_communications_platform_interface/endpoint_catalog_contract.dart';
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
+import 'package:flutter_ai_communications_test_support/flutter_ai_communications_test_support.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -344,8 +344,14 @@ void main() {
     'FlutterAiCommunicationsMacos injected backend',
     (initial) => _MacosBackendHarness(initial).started(),
     knownFailing: {
-      EndpointCatalogCase.routeChanged:
-          '#135: the injected backend reports a route only from a 250 ms timer',
+      EndpointCatalogCase.routeChanged: KnownFailing(
+        '#135',
+        failsAt: 'osRouteChanges delivers the route change',
+      ),
+    },
+    notApplicable: {
+      EndpointCatalogCase.observationForwarded:
+          'the injected backend has no begin/end observation; the channel path below covers it',
     },
   );
 
@@ -400,8 +406,16 @@ final class _RecordingBackend with DeviceWatchSupport implements AudioBackend {
     ),
   ];
 
+  Object? enumerateError;
+
   @override
-  List<Endpoint> enumerate() => catalog;
+  List<Endpoint> enumerate() {
+    final error = enumerateError;
+    if (error != null) {
+      throw error;
+    }
+    return catalog;
+  }
 
   @override
   MicrophonePermission probePermission() => MicrophonePermission.granted;
@@ -482,6 +496,7 @@ final class _MacosBackendHarness extends EndpointCatalogHarness {
   @override
   Future<void> change(List<Endpoint> next) async {
     catalog = List.of(next);
+    backend.enumerateError = null;
     backend.catalog = List.of(next);
     backend.deviceEvents.add(null);
   }
@@ -490,6 +505,14 @@ final class _MacosBackendHarness extends EndpointCatalogHarness {
   Future<void> changeRoute({String? captureId, String? renderId}) async {
     backend.bound = PairingSnapshot(captureId: captureId, renderId: renderId);
     backend.deviceEvents.add(null);
+  }
+
+  @override
+  List<String> get observationCalls => const [];
+
+  @override
+  Future<void> breakEnumerate() async {
+    backend.enumerateError = StateError('enumerate failed');
   }
 
   @override

@@ -76,6 +76,10 @@ jobs:
         working-directory: packages/flutter_ai_communications_linux
         run: flutter test
 
+      - name: Test endpointCatalog contract suite
+        working-directory: packages/flutter_ai_communications_test_support
+        run: flutter test
+
       - name: Test webrtc Transport plugin
         working-directory: packages/flutter_ai_communications_webrtc
         run: flutter test

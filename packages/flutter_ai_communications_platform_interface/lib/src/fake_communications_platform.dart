@@ -137,6 +137,11 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   /// Optional error thrown from [startNative].
   Object? startNativeError;
 
+  /// Optional error the first event of [endpointCatalog] fails with, as when
+  /// the OS cannot enumerate for a new subscriber. [enumerateEndpoints] is
+  /// not affected.
+  Object? catalogSnapshotError;
+
   /// Delay before [startNative] returns. Tests use this to catch wrapper
   /// timeouts that return before the inner adapter finishes.
   Duration startNativeDelay = Duration.zero;
@@ -305,10 +310,14 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   }
 
   @override
-  Stream<List<Endpoint>> get endpointCatalog => replayEndpointCatalog(
-    catalogController.stream,
-    () async => List<Endpoint>.of(catalog),
-  );
+  Stream<List<Endpoint>> get endpointCatalog =>
+      replayEndpointCatalog(catalogController.stream, () async {
+        final error = catalogSnapshotError;
+        if (error != null) {
+          throw error;
+        }
+        return List<Endpoint>.of(catalog);
+      });
 
   /// Replaces the catalog and broadcasts it.
   void publishCatalog(List<Endpoint> next) {

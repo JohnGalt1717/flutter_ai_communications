@@ -9,9 +9,9 @@ import 'package:flutter_ai_communications_linux/src/audio_backend.dart';
 import 'package:flutter_ai_communications_linux/src/linux_bluetooth_identity.dart';
 import 'package:flutter_ai_communications_linux/src/pulse_ffi.dart';
 import 'package:flutter_ai_communications_linux/src/route_class.dart';
-import 'package:flutter_ai_communications_platform_interface/endpoint_catalog_contract.dart';
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
+import 'package:flutter_ai_communications_test_support/flutter_ai_communications_test_support.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -514,6 +514,10 @@ void main() {
   endpointCatalogContract(
     'FlutterAiCommunicationsLinux over a backend double',
     (initial) => _LinuxBackendHarness(initial).started(),
+    notApplicable: {
+      EndpointCatalogCase.observationForwarded:
+          'PulseAudio has no begin/end observation depth; the adapter keeps the platform no-op',
+    },
   );
 }
 
@@ -558,8 +562,16 @@ final class _RecordingBackend with DeviceWatchSupport implements AudioBackend {
     ),
   ];
 
+  Object? enumerateError;
+
   @override
-  List<Endpoint> enumerate() => catalog;
+  List<Endpoint> enumerate() {
+    final error = enumerateError;
+    if (error != null) {
+      throw error;
+    }
+    return catalog;
+  }
 
   @override
   MicrophonePermission probePermission() => MicrophonePermission.granted;
@@ -799,6 +811,7 @@ final class _LinuxBackendHarness extends EndpointCatalogHarness {
   @override
   Future<void> change(List<Endpoint> next) async {
     catalog = List.of(next);
+    backend.enumerateError = null;
     backend.catalog = List.of(next);
     backend.deviceEvents.add(null);
   }
@@ -807,6 +820,14 @@ final class _LinuxBackendHarness extends EndpointCatalogHarness {
   Future<void> changeRoute({String? captureId, String? renderId}) async {
     backend.bound = PairingSnapshot(captureId: captureId, renderId: renderId);
     backend.deviceEvents.add(null);
+  }
+
+  @override
+  List<String> get observationCalls => const [];
+
+  @override
+  Future<void> breakEnumerate() async {
+    backend.enumerateError = StateError('enumerate failed');
   }
 
   @override
