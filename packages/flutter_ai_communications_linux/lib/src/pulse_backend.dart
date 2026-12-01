@@ -50,6 +50,8 @@ final class PulseAudioBackend implements AudioBackend {
   _watchSubscribed;
   var _watchSubscribing = false;
   StreamSubscription<FileSystemEvent>? _serverWatch;
+  String? _serverWatchDirectory;
+  var _serverEventPending = false;
   var _deviceWatching = false;
   var _deviceWatchGeneration = 0;
   Isolate? _loopbackIsolate;
@@ -240,19 +242,22 @@ final class PulseAudioBackend implements AudioBackend {
       return;
     }
     _deviceWatching = true;
-    _connectDeviceWatch(++_deviceWatchGeneration);
+    final generation = ++_deviceWatchGeneration;
+    // Armed before the first connect: a daemon that appears from here on is
+    // seen, there is no gap between "failed to connect" and "waiting".
+    _armServerWatch(generation);
+    _connectDeviceWatch(generation);
   }
 
   /// Opens one threaded-mainloop context and subscribes to catalog events.
   ///
   /// Pulse runs its own thread, so nothing pumps and nothing polls. Every
   /// callback is a `NativeCallable.listener`: Pulse posts it from its thread
-  /// and Dart runs it on this isolate. A daemon that is not running yet (or went
-  /// away) is waited for with a file watch on its socket directory, not a timer.
+  /// and Dart runs it on this isolate.
   void _connectDeviceWatch(int generation) {
     final loop = _async.threadedMainloopNew();
     if (loop == nullptr) {
-      _waitForServer(generation);
+      _deviceWatchFailed(generation);
       return;
     }
     final name = 'flutter_ai_communications_watch'.toNativeUtf8();
@@ -263,7 +268,7 @@ final class PulseAudioBackend implements AudioBackend {
     malloc.free(name);
     if (context == nullptr) {
       _async.threadedMainloopFree(loop);
-      _waitForServer(generation);
+      _deviceWatchFailed(generation);
       return;
     }
     _watchLoop = loop;
@@ -294,8 +299,7 @@ final class PulseAudioBackend implements AudioBackend {
           Void Function(Pointer<PaContext>, Int32, Pointer<Void>)
         >.listener((Pointer<PaContext> _, int ok, Pointer<Void> userdata) {
           if (ok == 0 && generation == _deviceWatchGeneration) {
-            _closeDeviceWatch();
-            _waitForServer(generation);
+            _deviceWatchFailed(generation);
           }
         });
     _async.contextSetStateCallback(
@@ -313,7 +317,7 @@ final class PulseAudioBackend implements AudioBackend {
     final connected = _async.contextConnect(
       context,
       address?.cast() ?? nullptr,
-      0,
+      paContextNoAutospawn,
       nullptr,
     );
     if (address != null) {
@@ -322,8 +326,7 @@ final class PulseAudioBackend implements AudioBackend {
     final started = connected < 0 ? -1 : _async.threadedMainloopStart(loop);
     _async.threadedMainloopUnlock(loop);
     if (started < 0) {
-      _closeDeviceWatch();
-      _waitForServer(generation);
+      _deviceWatchFailed(generation);
     }
   }
 
@@ -334,74 +337,124 @@ final class PulseAudioBackend implements AudioBackend {
     final loop = _watchLoop;
     _async.threadedMainloopLock(loop);
     final state = _async.contextGetState(_watchContext);
-    var subscribe = false;
+    var subscribed = false;
+    var refused = false;
     if (state == paContextReady && !_watchSubscribing) {
       _watchSubscribing = true;
-      subscribe = true;
       final op = _async.contextSubscribe(
         _watchContext,
         _pulseSubscribeMask,
         _watchSubscribed!.nativeFunction.cast(),
         nullptr,
       );
-      if (op != nullptr) {
+      if (op == nullptr) {
+        refused = true;
+      } else {
+        subscribed = true;
         _async.operationUnref(op);
       }
     }
     _async.threadedMainloopUnlock(loop);
-    if (subscribe) {
+    if (refused || state == paContextFailed || state == paContextTerminated) {
+      _deviceWatchFailed(generation);
+    } else if (subscribed) {
       // Anything that changed before the subscription was live is not an event.
       _deviceChanges.add(null);
-    } else if (state == paContextFailed || state == paContextTerminated) {
-      _closeDeviceWatch();
-      _waitForServer(generation);
     }
   }
 
-  /// Waits for the Pulse daemon with an inotify watch on its socket directory.
+  /// The connection is gone or never came up. A live connection that is lost
+  /// is retried once at once (a socket-activated daemon, as systemd starts
+  /// pipewire-pulse, comes back with no file event). Otherwise a daemon that is
+  /// not running is waited for through the socket directory watch: if it changed
+  /// while this attempt ran, try once more now, otherwise the next change does.
+  void _deviceWatchFailed(int generation) {
+    final wasLive = _watchSubscribing;
+    _closeDeviceWatch();
+    if ((wasLive || _serverEventPending) &&
+        generation == _deviceWatchGeneration) {
+      _retryDeviceWatch(generation);
+    }
+  }
+
+  void _retryDeviceWatch(int generation) {
+    _serverEventPending = false;
+    _connectDeviceWatch(generation);
+  }
+
+  /// Watches the daemon's socket directory with inotify (`Directory.watch`).
   ///
   /// libpulse raises no event for a daemon that appears later (`NOFAIL` does
-  /// not wait for it either), so the file system is the event source. Each
-  /// change in the directory tries one connect; a failed try waits again.
-  void _waitForServer(int generation) {
-    if (generation != _deviceWatchGeneration) {
-      return;
-    }
-    _serverWatch?.cancel();
+  /// not wait for it either), so the file system is the event source. A TCP
+  /// daemon has no local file, so it gets no reconnect. If inotify itself fails
+  /// (watch limit) the watch ends and the next `startDeviceWatch` starts over.
+  void _armServerWatch(int generation) {
+    unawaited(_serverWatch?.cancel());
+    _serverWatch = null;
     final directory = _pulseServerDirectory();
     if (directory == null) {
       return;
     }
-    _serverWatch = directory.watch().listen((_) {
-      _serverWatch?.cancel();
-      _serverWatch = null;
-      if (generation == _deviceWatchGeneration && _watchLoop == nullptr) {
-        _connectDeviceWatch(generation);
-      }
-    });
+    _serverWatchDirectory = directory.path;
+    _serverWatch = directory.watch().listen(
+      (_) {
+        if (generation != _deviceWatchGeneration) {
+          return;
+        }
+        if (_pulseServerDirectory()?.path != _serverWatchDirectory) {
+          _armServerWatch(generation); // The real directory has appeared.
+        }
+        _serverEventPending = true;
+        if (_watchLoop == nullptr) {
+          _retryDeviceWatch(generation);
+        }
+      },
+      onError: (Object _) {
+        _serverWatch = null;
+        _deviceWatching = false;
+      },
+    );
   }
 
   /// The directory holding the daemon's socket, or its nearest existing parent.
   Directory? _pulseServerDirectory() {
     final env = Platform.environment;
-    String? socket;
     final server = _server ?? env['PULSE_SERVER'];
-    if (server != null && server.isNotEmpty) {
-      final unix = server.split(' ').where((s) => s.startsWith('unix:'));
-      if (unix.isEmpty) {
-        return null; // A TCP daemon has no local file to watch.
-      }
-      socket = unix.first.substring('unix:'.length);
+    String? socket;
+    if (server != null && server.trim().isNotEmpty) {
+      socket = _unixSocketOf(server);
     } else {
       final runtime =
-          env['PULSE_RUNTIME_PATH'] ?? '${env['XDG_RUNTIME_DIR']}/pulse';
-      socket = '$runtime/native';
+          env['PULSE_RUNTIME_PATH'] ??
+          (env['XDG_RUNTIME_DIR'] == null
+              ? null
+              : '${env['XDG_RUNTIME_DIR']}/pulse');
+      socket = runtime == null ? null : '$runtime/native';
+    }
+    if (socket == null) {
+      return null;
     }
     var directory = File(socket).parent;
     while (!directory.existsSync() && directory.parent.path != directory.path) {
       directory = directory.parent;
     }
     return directory;
+  }
+
+  /// The first local socket in a `PULSE_SERVER` list, read as libpulse does:
+  /// whitespace separated, an optional `{machine-id}` prefix, `unix:path` or a
+  /// bare absolute path.
+  static String? _unixSocketOf(String server) {
+    for (final entry in server.trim().split(RegExp(r'\s+'))) {
+      final address = entry.replaceFirst(RegExp(r'^\{[^}]*\}'), '');
+      if (address.startsWith('unix:')) {
+        return address.substring('unix:'.length);
+      }
+      if (address.startsWith('/')) {
+        return address;
+      }
+    }
+    return null;
   }
 
   void _closeDeviceWatch() {
@@ -435,6 +488,7 @@ final class PulseAudioBackend implements AudioBackend {
     _deviceWatchGeneration++;
     unawaited(_serverWatch?.cancel());
     _serverWatch = null;
+    _serverEventPending = false;
     _closeDeviceWatch();
   }
 

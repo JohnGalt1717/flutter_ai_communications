@@ -456,7 +456,7 @@ void main() {
   });
 
   test('enumerate is one snapshot: an empty catalog is not retried', () async {
-    final backend = _FlakyCatalogBackend();
+    final backend = _EmptyCatalogBackend();
     final adapter = FlutterAiCommunicationsLinux(backend: backend);
     addTearDown(adapter.stopNative);
     final catalog = await adapter.enumerateEndpoints();
@@ -618,7 +618,7 @@ final class _RecordingBackend with DeviceWatchSupport implements AudioBackend {
   void dispose() {}
 }
 
-final class _FlakyCatalogBackend
+final class _EmptyCatalogBackend
     with DeviceWatchSupport
     implements AudioBackend {
   final _RecordingBackend _inner = _RecordingBackend();
@@ -627,10 +627,7 @@ final class _FlakyCatalogBackend
   @override
   List<Endpoint> enumerate() {
     enumerateCalls++;
-    if (enumerateCalls < 3) {
-      return const [];
-    }
-    return _inner.enumerate();
+    return const [];
   }
 
   @override

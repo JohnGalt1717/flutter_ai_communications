@@ -20,6 +20,9 @@ const paContextFailed = 5;
 /// Context terminated.
 const paContextTerminated = 6;
 
+/// `PA_CONTEXT_NOAUTOSPAWN`: the watch never starts a daemon.
+const paContextNoAutospawn = 1;
+
 /// Operation still running (`PA_OPERATION_RUNNING`).
 const paOperationRunning = 0;
 

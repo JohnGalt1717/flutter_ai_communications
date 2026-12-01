@@ -30,6 +30,15 @@ Future<void> _nextChange(
   expect(got, isTrue, reason: 'no device change within $within');
 }
 
+/// Drains the events one change raised (a sink and its monitor source) so the
+/// next wait sees only the next change.
+Future<void> _settle(StreamIterator<void> changes) async {
+  while (await changes.moveNext().timeout(
+    const Duration(milliseconds: 400),
+    onTimeout: () => false,
+  )) {}
+}
+
 void main() {
   test('the watch reports a real Pulse sink being added and removed', () async {
     if (!await _tool('pactl', ['info'])) {
@@ -50,8 +59,17 @@ void main() {
     ]);
     addTearDown(() => _pactl(['unload-module', module]));
     await _nextChange(changes);
+    expect(
+      await _pactl(['list', 'short', 'sinks']),
+      contains('fac_watch_test'),
+    );
+    await _settle(changes);
     await _pactl(['unload-module', module]);
     await _nextChange(changes);
+    expect(
+      await _pactl(['list', 'short', 'sinks']),
+      isNot(contains('fac_watch_test')),
+    );
   });
 
   test('the watch survives the daemon going away and coming back', () async {
@@ -87,7 +105,8 @@ void main() {
     addTearDown(changes.cancel);
     // The daemon is not running yet: the watch waits, it does not poll.
     backend.startDeviceWatch();
-    var first = await daemon();
+    final first = await daemon();
+    addTearDown(() => first.kill(ProcessSignal.sigkill));
     await _nextChange(changes, within: const Duration(seconds: 10));
     first.kill(ProcessSignal.sigkill);
     await first.exitCode;
