@@ -120,10 +120,17 @@ switch ($Action) {
   }
   'storm' {
     $renders = @($endpoints | Where-Object { $_.Render })
-    for ($i = 0; $i -lt $Argument2; $i++) {
-      [FacAudioDevices]::SetDefaultRender($renders[$i % $renders.Count].Id)
-      Start-Sleep -Milliseconds ([int]$Argument1)
+    $original = $renders | Where-Object { $_.IsDefault } | Select-Object -First 1
+    try {
+      for ($i = 0; $i -lt $Argument2; $i++) {
+        [FacAudioDevices]::SetDefaultRender($renders[$i % $renders.Count].Id)
+        Start-Sleep -Milliseconds ([int]$Argument1)
+      }
     }
-    'storm done'
+    finally {
+      # The host's default playback device is the one it had before the storm.
+      if ($original) { [FacAudioDevices]::SetDefaultRender($original.Id) }
+    }
+    'storm done; the original default is restored'
   }
 }

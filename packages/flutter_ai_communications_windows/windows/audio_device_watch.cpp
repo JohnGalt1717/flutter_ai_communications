@@ -38,14 +38,15 @@ HINSTANCE ModuleInstance() {
 }  // namespace
 
 // State shared by the watch (platform thread) and the COM client (MMDevice
-// worker threads). It outlives both: the client holds a reference, so a callback
-// that is still running when the watch is destroyed touches live memory.
+// worker threads). The client holds a reference, so the state lives as long as
+// the client does, whichever of the two ends last.
 struct AudioDeviceWatch::Shared {
   std::mutex mutex;
   std::vector<Event> events;
   std::atomic<bool> pending{false};
   std::atomic<bool> stopped{false};
   std::atomic<HWND> window{nullptr};
+  std::atomic<bool> post_failure_logged{false};
 
   // Called on an MMDevice worker thread: queue, and wake the platform thread
   // once per burst.
@@ -63,7 +64,15 @@ struct AudioDeviceWatch::Shared {
     if (!pending.exchange(true)) {
       const HWND target = window.load();
       if (target == nullptr || !PostMessageW(target, kEventsPosted, 0, 0)) {
+        // The events stay queued, with no wake-up until the next notification
+        // (the message queue is full, or the window is gone).
         pending.store(false);
+        if (!post_failure_logged.exchange(true)) {
+          OutputDebugStringW(
+              L"flutter_ai_communications_windows: the audio device wake-up "
+              L"could not be posted; queued events wait for the next "
+              L"notification.\n");
+        }
       }
     }
   }
@@ -78,8 +87,10 @@ struct AudioDeviceWatch::Shared {
 };
 
 // IMMNotificationClient. Reference counted and thread safe: MMDevice may call
-// any method on any of its worker threads, and may hold the object after
-// UnregisterEndpointNotificationCallback returns until its last call ends.
+// any method on any of its worker threads. What keeps a callback safe is the
+// order in Stop: UnregisterEndpointNotificationCallback waits for a callback
+// that is running, and the client is released only after it returned. Nothing
+// relies on MMDevice holding a reference of its own.
 class AudioDeviceWatch::Client final : public IMMNotificationClient {
  public:
   explicit Client(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) {}
@@ -234,8 +245,10 @@ void AudioDeviceWatch::Teardown() {
     DestroyWindow(window_);
     window_ = nullptr;
   }
-  // MMDevice may still hold the client for a call in flight; its last Release
-  // frees it, and it only touches `shared_`, which the client keeps alive.
+  // The client is released only here, after Stop's Unregister returned (keep
+  // that order): Unregister waits for a callback that is running. A start that
+  // failed never registered, so there is nothing to wait for. The client only
+  // touches its own `shared_` reference, never this object.
   client_.Reset();
   enumerator_.Reset();
   shared_.reset();

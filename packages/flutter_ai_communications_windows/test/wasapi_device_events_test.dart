@@ -4,6 +4,7 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_ai_communications_windows/src/wasapi_device_events.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -72,19 +73,92 @@ void main() {
       });
     });
 
-    test('an error from the native side is logged, not fatal', () async {
-      final source = StreamController<Object?>.broadcast();
-      final watch = WasapiDeviceChangeWatch(events: () => source.stream);
+    test(
+      'an error from the native side is logged and the watch goes on',
+      () async {
+        final records = _captureLogs();
+        final source = StreamController<Object?>.broadcast();
+        final watch = WasapiDeviceChangeWatch(events: () => source.stream);
+        addTearDown(watch.dispose);
+        var ticks = 0;
+        watch.changes.listen((_) => ticks++);
+        watch.start();
+
+        source.addError(StateError('the watch failed'));
+        source.add({'kind': 'default'});
+        await Future<void>.delayed(Duration.zero);
+
+        expect(ticks, 1);
+        expect(watch.isRunning, isTrue);
+        expect(
+          records.where(
+            (r) =>
+                r.level == Level.WARNING &&
+                r.message == 'Audio device watch failed' &&
+                r.error is StateError,
+          ),
+          hasLength(1),
+        );
+      },
+    );
+
+    test('a native start that fails is logged, and the watch is not running '
+        'and can start again', () async {
+      final records = _captureLogs();
+      const channel = EventChannel('flutter_ai_communications/audio_devices');
+      var listens = 0;
+      var fail = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockStreamHandler(
+            channel,
+            MockStreamHandler.inline(
+              onListen: (arguments, events) {
+                listens++;
+                if (fail) {
+                  // What the plugin does when MMDevice registration fails.
+                  events.error(
+                    code: 'audio_device_watch_failed',
+                    message: 'The audio device watch could not start.',
+                  );
+                  events.endOfStream();
+                }
+              },
+            ),
+          );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockStreamHandler(channel, null),
+      );
+      final watch = WasapiDeviceChangeWatch();
       addTearDown(watch.dispose);
       var ticks = 0;
       watch.changes.listen((_) => ticks++);
-      watch.start();
 
-      source.addError(StateError('the watch failed'));
-      source.add({'kind': 'default'});
+      watch.start();
+      await Future<void>.delayed(Duration.zero);
       await Future<void>.delayed(Duration.zero);
 
-      expect(ticks, 1);
+      expect(listens, 1);
+      expect(watch.isRunning, isFalse);
+      expect(
+        records.where(
+          (r) =>
+              r.level == Level.WARNING &&
+              r.message == 'Audio device watch failed' &&
+              r.error is PlatformException &&
+              (r.error! as PlatformException).code ==
+                  'audio_device_watch_failed',
+        ),
+        hasLength(1),
+      );
+
+      // A later start listens again, and the native side works this time.
+      fail = false;
+      watch.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(listens, 2);
+      expect(watch.isRunning, isTrue);
+      expect(ticks, 0);
     });
 
     test('dispose closes the ticks and ignores a later start', () async {
@@ -159,4 +233,17 @@ void main() {
       },
     );
   });
+}
+
+/// The records the code under test logs, from now until the test ends.
+List<LogRecord> _captureLogs() {
+  final previous = Logger.root.level;
+  Logger.root.level = Level.ALL;
+  final records = <LogRecord>[];
+  final subscription = Logger.root.onRecord.listen(records.add);
+  addTearDown(() {
+    unawaited(subscription.cancel());
+    Logger.root.level = previous;
+  });
+  return records;
 }

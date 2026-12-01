@@ -50,6 +50,9 @@ final class WasapiDeviceChangeWatch {
       onError: (Object error, StackTrace stack) {
         _log.warning('Audio device watch failed', error, stack);
       },
+      // The native side ends the stream when it could not start: the watch is
+      // not running then, and a later start tries again.
+      onDone: () => _subscription = null,
     );
   }
 

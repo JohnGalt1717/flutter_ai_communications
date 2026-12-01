@@ -41,9 +41,11 @@ Start and stop the native watch 150 times while the default changes about every 
 ```text
 $env:FAC_DEVICE_WATCH_LOG = "$PWD\watch.log"
 $env:FAC_DEVICE_WATCH_CYCLES = '150'
-# in a second terminal, once the log shows CYCLES READY:
-pwsh tool/windows-default-audio-device.ps1 storm 120 130
 flutter test integration_test/windows_audio_device_watch_test.dart -d windows
+# in a second terminal, once the log shows CYCLES READY (the storm restores the original default when it ends):
+pwsh tool/windows-default-audio-device.ps1 storm 120 130
+# when the log shows AFTER READY, within 20 s, change the default once more:
+pwsh tool/windows-default-audio-device.ps1 set "<other device name>"
 ```
 
-Pass: `end: 150 cycles, <n> pushes (app alive)` and `a change after the cycles was pushed`. A crash, a hang or a lost watch fails it. Restore the original default afterwards.
+Pass: `end: 150 cycles, <n> pushes (app alive)` and `a change after the cycles was pushed` (the test waits 20 s after `AFTER READY` for that change, so flip the default then, not before). A crash, a hang or a lost watch fails it. Restore the original default afterwards.

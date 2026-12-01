@@ -115,12 +115,14 @@ class FlutterAiCommunicationsWindowsPlugin : public flutter::Plugin {
                     EmitAudioDevices(events);
                   });
               if (!audio_watch_->Start()) {
+                // Reported on the stream itself: an error returned from
+                // onListen never reaches the Dart listener, which would then
+                // think the watch runs and wait for events that never come.
                 audio_watch_.reset();
+                audio_sink_->Error("audio_device_watch_failed",
+                                   "The audio device watch could not start.");
+                audio_sink_->EndOfStream();
                 audio_sink_.reset();
-                return std::make_unique<
-                    flutter::StreamHandlerError<flutter::EncodableValue>>(
-                    "audio_device_watch_failed",
-                    "The audio device watch could not start.", nullptr);
               }
               return nullptr;
             },
