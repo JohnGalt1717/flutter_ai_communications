@@ -499,17 +499,16 @@ final class PulseAudioBackend implements AudioBackend {
       _emitSilence();
     }
     _stopGraph();
-    // A stream to a missing device fails later on the Pulse thread; start
-    // answers now, as `pa_simple_new` did, from the catalog.
-    if (capture != null || render != null) {
-      final catalog = _enumerateSync();
-      bool present(String? id, {required bool isCapture}) =>
-          id == null ||
-          catalog.any((e) => e.id == id && e.isCapture == isCapture);
-      if (!present(capture, isCapture: true) ||
-          !present(render, isCapture: false)) {
-        return false;
-      }
+    // A stream to a missing device, or to no daemon, fails later on the
+    // Pulse thread; start answers now, as `pa_simple_new` did, from the
+    // catalog. No id needs some device of that direction.
+    final catalog = _enumerateSync();
+    bool present(String? id, {required bool isCapture}) => catalog.any(
+      (e) => e.isCapture == isCapture && (id == null || e.id == id),
+    );
+    if (_wantCapture && !present(capture, isCapture: true) ||
+        _wantRender && !present(render, isCapture: false)) {
+      return false;
     }
     final aec = _wantCapture && _noiseCancelling ? SpeexAec.tryStart() : null;
     final graph = _PulseClient.open(
@@ -1048,20 +1047,24 @@ final class _PulseClient {
       NativeCallable<Void Function(Pointer<PaContext>, Pointer<Void>)>.listener(
         (Pointer<PaContext> _, Pointer<Void> _) => _onContextState(),
       );
-  late final _streamState = NativeCallable<PaStreamNotify>.listener(
-    (Pointer<PaStream> stream, Pointer<Void> _) => _onStreamState(stream),
-  );
-  late final _readable = NativeCallable<PaStreamRequest>.listener(
-    (Pointer<PaStream> _, int _, Pointer<Void> _) => _onReadable(),
-  );
-  late final _writable = NativeCallable<PaStreamRequest>.listener(
-    (Pointer<PaStream> _, int _, Pointer<Void> _) => _onWritable(),
-  );
+
+  /// Made when the context is ready, for the streams this client opens.
+  NativeCallable<PaStreamNotify>? _streamState;
+  NativeCallable<PaStreamRequest>? _readable;
+  NativeCallable<PaStreamRequest>? _writable;
 
   Pointer<PaStream> _recordStream = nullptr;
   Pointer<PaStream> _playbackStream = nullptr;
   var _streamsOpened = false;
   var _closed = false;
+
+  /// The context or the playback stream failed: playback is dropped, not
+  /// queued for a stream that will never take it.
+  var _playbackDead = false;
+
+  /// The odd byte of a chunk, held so every write is whole 16-bit samples
+  /// (`pa_stream_write` refuses a partial frame).
+  int? _carry;
 
   /// Captured bytes short of a whole frame.
   final _captured = BytesBuilder(copy: false);
@@ -1079,9 +1082,9 @@ final class _PulseClient {
   /// False once the context or one of its streams has failed.
   bool get healthy {
     if (_closed ||
-        _streamsOpened &&
-            (_record && _recordStream == nullptr ||
-                _playback && _playbackStream == nullptr)) {
+        (_streamsOpened &&
+            ((_record && _recordStream == nullptr) ||
+                (_playback && _playbackStream == nullptr)))) {
       return false;
     }
     _pulse.threadedMainloopLock(_loop);
@@ -1106,11 +1109,21 @@ final class _PulseClient {
   /// Queues [bytes] for playback and writes what the daemon accepts now; the
   /// write callback takes the rest as room opens.
   void play(Uint8List bytes) {
-    if (_closed || !_playback) {
+    if (_closed || !_playback || _playbackDead) {
       return;
     }
-    _pending.add(Uint8List.fromList(bytes));
-    _onWritable();
+    final carry = _carry;
+    final chunk = carry == null
+        ? Uint8List.fromList(bytes)
+        : (Uint8List(bytes.length + 1)
+            ..[0] = carry
+            ..setRange(1, bytes.length + 1, bytes));
+    final whole = chunk.length & ~1;
+    _carry = whole < chunk.length ? chunk[whole] : null;
+    if (whole > 0) {
+      _pending.add(Uint8List.sublistView(chunk, 0, whole));
+      _onWritable();
+    }
   }
 
   /// Drops queued playback here and on the daemon.
@@ -1120,6 +1133,7 @@ final class _PulseClient {
     }
     _pending.clear();
     _pendingOffset = 0;
+    _carry = null;
     if (_playbackStream == nullptr) {
       return;
     }
@@ -1153,9 +1167,9 @@ final class _PulseClient {
     _pulse.contextUnref(_context);
     _pulse.threadedMainloopFree(_loop);
     _contextState.close();
-    _streamState.close();
-    _readable.close();
-    _writable.close();
+    _streamState?.close();
+    _readable?.close();
+    _writable?.close();
     calloc.free(_peekData);
     calloc.free(_peekSize);
     calloc.free(_writeBuffer);
@@ -1170,16 +1184,29 @@ final class _PulseClient {
     final state = _pulse.contextGetState(_context);
     if (state == paContextReady && !_streamsOpened) {
       _streamsOpened = true;
+      _streamState = NativeCallable<PaStreamNotify>.listener(
+        (Pointer<PaStream> stream, Pointer<Void> _) => _onStreamState(stream),
+      );
       if (_record) {
+        _readable = NativeCallable<PaStreamRequest>.listener(
+          (Pointer<PaStream> _, int _, Pointer<Void> _) => _onReadable(),
+        );
         _recordStream = _openStream(record: true);
       }
       if (_playback) {
+        _writable = NativeCallable<PaStreamRequest>.listener(
+          (Pointer<PaStream> _, int _, Pointer<Void> _) => _onWritable(),
+        );
         _playbackStream = _openStream(record: false);
+        if (_playbackStream == nullptr) {
+          _dropPlayback();
+        }
       }
     }
     final error = _pulse.contextErrno(_context);
     _pulse.threadedMainloopUnlock(_loop);
     if (state == paContextFailed || state == paContextTerminated) {
+      _dropPlayback();
       _log.warning(
         'pulse.client result=contextFailed error=${_pulse.strerror(error)}',
       );
@@ -1220,12 +1247,16 @@ final class _PulseClient {
       }
       _pulse.streamSetStateCallback(
         stream,
-        _streamState.nativeFunction,
+        _streamState!.nativeFunction,
         nullptr,
       );
       final int connected;
       if (record) {
-        _pulse.streamSetReadCallback(stream, _readable.nativeFunction, nullptr);
+        _pulse.streamSetReadCallback(
+          stream,
+          _readable!.nativeFunction,
+          nullptr,
+        );
         connected = _pulse.streamConnectRecord(
           stream,
           device?.cast() ?? nullptr,
@@ -1235,7 +1266,7 @@ final class _PulseClient {
       } else {
         _pulse.streamSetWriteCallback(
           stream,
-          _writable.nativeFunction,
+          _writable!.nativeFunction,
           nullptr,
         );
         connected = _pulse.streamConnectPlayback(
@@ -1276,11 +1307,21 @@ final class _PulseClient {
     final error = _pulse.contextErrno(_context);
     _pulse.threadedMainloopUnlock(_loop);
     if (state == paStreamFailed || state == paStreamTerminated) {
+      if (stream == _playbackStream) {
+        _dropPlayback();
+      }
       _log.warning(
         'pulse.stream name=${stream == _recordStream ? _recordName : 'render'} '
         'result=failed error=${_pulse.strerror(error)}',
       );
     }
+  }
+
+  void _dropPlayback() {
+    _playbackDead = true;
+    _pending.clear();
+    _pendingOffset = 0;
+    _carry = null;
   }
 
   /// Takes every fragment Pulse holds and hands on whole frames.
@@ -1329,7 +1370,12 @@ final class _PulseClient {
     var room = _pulse.streamWritableSize(_playbackStream);
     while (room > 0 && _pending.isNotEmpty) {
       final head = _pending.first;
-      final count = min(min(room, head.length - _pendingOffset), _writeChunk);
+      // Whole samples only: every queued chunk has an even length.
+      final count =
+          min(min(room, head.length - _pendingOffset), _writeChunk) & ~1;
+      if (count == 0) {
+        break;
+      }
       _writeBuffer.asTypedList(count).setRange(0, count, head, _pendingOffset);
       if (_pulse.streamWrite(
             _playbackStream,
