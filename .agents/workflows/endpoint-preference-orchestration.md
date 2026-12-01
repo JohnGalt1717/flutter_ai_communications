@@ -109,6 +109,16 @@ Keys on `example/lib/main.dart` and `preference_editor.dart`:
 5. `lobby-enter`. Assert `desired-render` is USB, `desired-capture` is Brio,
    `preference-controlled` is `true`.
 
+### Apply on a live Session
+
+1. In the lobby (or a meeting), edit the draft so a connected headset's render
+   row is first. Tap `pref-apply`. Status `preference-bound`.
+2. The same Session keeps running: `lobby` (or `meeting`) stays mounted and the
+   Capture stream keeps emitting. `desired-render` is the headset and
+   `preference-controlled` stays `true`.
+3. After an Explicit pick (`endpoint-<id>`), `pref-apply` does not move the
+   route: `preference-controlled` stays `false`.
+
 ### Unplug fallback (desktop, human)
 
 After compose + Enter lobby:

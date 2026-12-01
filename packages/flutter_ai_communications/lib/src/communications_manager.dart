@@ -73,6 +73,11 @@ final class CommunicationsManager {
   /// user's Explicit pick on that Session still wins. A Session started with
   /// its own [SessionPreference.endpoints] keeps that order. The next start
   /// resolves the new order either way.
+  ///
+  /// A paused Session takes the new order when it resumes. An order with no
+  /// Endpoint present leaves the Session on its current route and reports
+  /// [SessionStatusCode.noUsablePair], as a catalog change does. A failed
+  /// route change is logged as a warning and does not fail the bind.
   Future<void> bindPreference(EndpointPreference preference) async {
     _boundPreference = preference;
     _log(PipelineLog.preferenceBound, {

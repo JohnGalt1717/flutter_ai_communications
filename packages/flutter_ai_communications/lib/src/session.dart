@@ -392,12 +392,12 @@ final class Session {
     playbackFormat: playbackFormat,
     videoFormat: videoFormat,
     preference: SessionPreference(
-      captureId: selectedCaptureId,
-      renderId: selectedRenderId,
+      captureId: _preferenceControlled ? null : _explicitCaptureId,
+      renderId: _preferenceControlled ? null : _explicitRenderId,
       soundFloor: preference.soundFloor,
       processor: preference.processor,
       noiseCancelling: preference.noiseCancelling,
-      endpoints: _endpoints,
+      endpoints: preference.endpoints,
     ),
     cameraPreference: cameraPreference,
     cameraId: _cameraId,
@@ -1055,24 +1055,36 @@ final class Session {
   ///
   /// A user's Explicit pick still wins until the rules in [select] expire it.
   /// An unchanged order resolves to the same Desired Pair and applies nothing.
+  /// A failed native route change is logged and leaves the Session running.
   Future<void> _followBoundPreference(EndpointPreference endpoints) {
     return _enqueue(() async {
       if (_stopped) {
         return;
       }
       _endpoints = endpoints;
-      await _applyResolution(
-        _resolver.resolve(
-          catalog: _catalog,
-          preference: _endpoints,
-          requireCapture: direction.hasCapture,
-          requireRender: direction.hasPlayback,
-          explicitCaptureId: _explicitCaptureId,
-          explicitRenderId: _explicitRenderId,
-          unusableCombinations: _unusableCombinations,
-        ),
-        cause: 'preference',
-      );
+      try {
+        await _applyResolution(
+          _resolver.resolve(
+            catalog: _catalog,
+            preference: _endpoints,
+            requireCapture: direction.hasCapture,
+            requireRender: direction.hasPlayback,
+            explicitCaptureId: _explicitCaptureId,
+            explicitRenderId: _explicitRenderId,
+            unusableCombinations: _unusableCombinations,
+          ),
+          cause: 'preference',
+        );
+      } on Object catch (error, stack) {
+        _logger.warning(
+          PipelineLog.line(PipelineLog.preferenceBound, {
+            'result': 'selectFailed',
+          }),
+          error,
+          stack,
+        );
+        _publishStatus(_computeStatus());
+      }
     });
   }
 
@@ -1525,7 +1537,8 @@ final class Session {
       _log(PipelineLog.desired, _routeFields(_desired, cause: cause));
       _adoptAcousticProfile();
     }
-    if (_applied != _desired) {
+    // A paused graph keeps its route; resume converges on Desired.
+    if (_applied != _desired && !_paused) {
       _applied = _desired;
       _resetConvergence();
       _log(PipelineLog.applied, _routeFields(_applied, cause: cause));
@@ -1826,7 +1839,10 @@ final class Session {
   }
 
   void _scheduleConvergence() {
-    if (_stopped || _stopping || diagnostics.observedMatchesDesired) {
+    if (_stopped ||
+        _stopping ||
+        _paused ||
+        diagnostics.observedMatchesDesired) {
       return;
     }
     _convergenceStartedAt ??= DateTime.now();
@@ -1850,7 +1866,10 @@ final class Session {
   }
 
   Future<void> _convergeObserved() async {
-    if (_stopped || _stopping || diagnostics.observedMatchesDesired) {
+    if (_stopped ||
+        _stopping ||
+        _paused ||
+        diagnostics.observedMatchesDesired) {
       _resetConvergence();
       return;
     }

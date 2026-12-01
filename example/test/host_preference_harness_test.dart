@@ -332,4 +332,28 @@ void main() {
     );
     expect(manager.boundPreference.entries, isNotEmpty);
   });
+
+  testWidgets('editor Apply re-resolves the live lobby Session in place', (
+    tester,
+  ) async {
+    await pumpHarness(tester);
+    await tester.pump(const Duration(milliseconds: 1));
+    final session = manager.session!;
+    final current = session.diagnostics.desired.renderId!;
+    final starts = platform.startNativeCalls;
+    await tester.ensureVisible(find.byKey(Key('pref-row-enable-$current')));
+    await tester.pump();
+    await tester.tap(find.byKey(Key('pref-row-enable-$current')));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const Key('pref-apply')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+
+    expect(manager.session, same(session));
+    expect(session.isStopped, isFalse);
+    expect(platform.startNativeCalls, starts);
+    expect(session.diagnostics.desired.renderId, isNot(current));
+    expect(session.diagnostics.preferenceControlled, isTrue);
+  });
 }

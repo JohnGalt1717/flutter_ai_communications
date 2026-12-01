@@ -380,12 +380,14 @@ final class _SessionPageState extends State<SessionPage> {
 
   Future<void> _applyPreference() async {
     _store.saveEndpoints(_draft);
-    await _stop();
     await _manager.bindPreference(_store.endpoints);
     if (!mounted) {
       return;
     }
-    setState(() => _status = 'preference-bound');
+    setState(() {
+      _status = 'preference-bound';
+      _diagnostics = _session?.diagnostics ?? _diagnostics;
+    });
     await _enterLobby();
   }
 
