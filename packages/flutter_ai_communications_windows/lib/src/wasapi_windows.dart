@@ -673,6 +673,7 @@ final class WasapiWindowsBackend implements WasapiBackend {
         return;
       }
       arena.adopt(collection);
+      final defaultId = _defaultEndpointId(enumerator, flow, arena);
       final friendly = arena<PROPERTYKEY>()..ref = PKEY_Device_FriendlyName;
       final enumeratorKey = arena<PROPERTYKEY>()
         ..ref = PKEY_Device_EnumeratorName;
@@ -701,24 +702,38 @@ final class WasapiWindowsBackend implements WasapiBackend {
         } on Object {
           // Name and pair fall back to the Endpoint id.
         }
-        final route = windowsRouteClass(name: name, enumerator: enumeratorName);
         items.add(
-          Endpoint(
+          windowsEndpoint(
             id: id,
             name: name,
-            routeClass: route,
             isCapture: capture,
-            pairId: windowsPairId(
-              routeClass: route,
-              id: id,
-              name: name,
-              containerId: containerId,
-            ),
+            enumerator: enumeratorName,
+            containerId: containerId,
+            defaultId: defaultId,
           ),
         );
       }
     });
     return items;
+  }
+
+  /// The OS default endpoint of [flow] for the communications role (what
+  /// [_openDevice] opens when no id is given), or null when there is none.
+  String? _defaultEndpointId(
+    IMMDeviceEnumerator enumerator,
+    EDataFlow flow,
+    Arena arena,
+  ) {
+    try {
+      final device = enumerator.getDefaultAudioEndpoint(flow, eCommunications);
+      if (device == null) {
+        return null;
+      }
+      return _openedId(arena.adopt(device));
+    } on Object {
+      // No default: a host with no device of this flow.
+      return null;
+    }
   }
 
   String? _stringProp(IPropertyStore store, Pointer<PROPERTYKEY> key) {

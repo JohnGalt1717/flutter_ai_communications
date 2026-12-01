@@ -52,3 +52,34 @@ String windowsPairId({
   }
   return id;
 }
+
+/// An Endpoint of the Windows catalog.
+///
+/// [osDefault] marks the endpoint of [defaultId]: the OS default of its flow
+/// for the communications role, the one FAC opens when no id is given. Without
+/// the flag, a default-device change produced a catalog identical to the one
+/// before it (#141). [defaultId] is null when the OS names no default (a host
+/// with no capture device).
+Endpoint windowsEndpoint({
+  required String id,
+  required String name,
+  required bool isCapture,
+  String enumerator = '',
+  String containerId = '',
+  String? defaultId,
+}) {
+  final route = windowsRouteClass(name: name, enumerator: enumerator);
+  return Endpoint(
+    id: id,
+    name: name,
+    routeClass: route,
+    isCapture: isCapture,
+    pairId: windowsPairId(
+      routeClass: route,
+      id: id,
+      name: name,
+      containerId: containerId,
+    ),
+    osDefault: defaultId != null && id == defaultId,
+  );
+}
