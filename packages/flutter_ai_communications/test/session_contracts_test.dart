@@ -47,6 +47,53 @@ void main() {
       expect(platform.selectedCaptureId, 'airpods-in');
     });
 
+    test('a live Session follows the OS default when it moves', () async {
+      platform.publishCatalog([
+        const Endpoint(
+          id: 'usb-in',
+          name: 'USB Headset',
+          routeClass: RouteClass.wired,
+          isCapture: true,
+          pairId: 'usb',
+          osDefault: true,
+        ),
+        const Endpoint(
+          id: 'usb-out',
+          name: 'USB Headset',
+          routeClass: RouteClass.wired,
+          isCapture: false,
+          pairId: 'usb',
+          osDefault: true,
+        ),
+        ...FakeCommunicationsPlatform.defaultCatalog.where(
+          (endpoint) => endpoint.routeClass == RouteClass.speakerphone,
+        ),
+      ]);
+      final session = await ready();
+      expect(session.diagnostics.desired.captureId, 'usb-in');
+      expect(session.diagnostics.desired.renderId, 'usb-out');
+
+      platform.publishDefaultChanged(
+        captureId: 'speaker-in',
+        renderId: 'speaker-out',
+      );
+      await _microtask();
+      expect(session.diagnostics.desired.captureId, 'speaker-in');
+      expect(session.diagnostics.desired.renderId, 'speaker-out');
+      expect(platform.selectedRenderId, 'speaker-out');
+    });
+
+    test('a route change from the OS is the Observed Pair', () async {
+      final session = await ready();
+      platform.publishRouteChanged(
+        captureId: 'handset-in',
+        renderId: 'handset-out',
+      );
+      await _microtask();
+      expect(session.diagnostics.observed.captureId, 'handset-in');
+      expect(session.diagnostics.observed.renderId, 'handset-out');
+    });
+
     test('host order is resolved top to bottom', () async {
       final session = await ready(
         preference: const SessionPreference(

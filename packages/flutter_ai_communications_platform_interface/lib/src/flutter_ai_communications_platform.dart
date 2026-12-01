@@ -70,7 +70,14 @@ abstract class FlutterAiCommunicationsPlatform extends PlatformInterface {
   /// enumerates again after start only when this is true. Defaults to false.
   bool get observesCapabilitiesAfterStart => false;
 
-  /// Live catalog updates. Defaults to a single [enumerateEndpoints] snapshot.
+  /// Live Endpoint catalog (ADR-0034). A new subscriber gets the current
+  /// catalog first, then every change: an Endpoint added or removed, the OS
+  /// default moved, or an Endpoint's capabilities changed. A failed first
+  /// [enumerateEndpoints] is an error event on the stream.
+  ///
+  /// Defaults to a single [enumerateEndpoints] snapshot, for an adapter with
+  /// no change source. An adapter with one overrides this and keeps the
+  /// replay (see [replayEndpointCatalog]).
   Stream<List<Endpoint>> get endpointCatalog async* {
     yield await enumerateEndpoints();
   }

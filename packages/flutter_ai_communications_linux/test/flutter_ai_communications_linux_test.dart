@@ -9,6 +9,7 @@ import 'package:flutter_ai_communications_linux/src/audio_backend.dart';
 import 'package:flutter_ai_communications_linux/src/linux_bluetooth_identity.dart';
 import 'package:flutter_ai_communications_linux/src/pulse_ffi.dart';
 import 'package:flutter_ai_communications_linux/src/route_class.dart';
+import 'package:flutter_ai_communications_platform_interface/endpoint_catalog_contract.dart';
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -509,6 +510,11 @@ void main() {
       expect(seen.first.map((endpoint) => endpoint.id), contains('usb-in'));
     },
   );
+
+  endpointCatalogContract(
+    'FlutterAiCommunicationsLinux over a backend double',
+    (initial) => _LinuxBackendHarness(initial).started(),
+  );
 }
 
 final class _RecordingBackend with DeviceWatchSupport implements AudioBackend {
@@ -521,8 +527,7 @@ final class _RecordingBackend with DeviceWatchSupport implements AudioBackend {
   @override
   Stream<void> get deviceChanges => deviceEvents.stream;
 
-  @override
-  List<Endpoint> enumerate() => const [
+  List<Endpoint> catalog = const [
     Endpoint(
       id: 'usb-in',
       name: 'USB Headset',
@@ -552,6 +557,9 @@ final class _RecordingBackend with DeviceWatchSupport implements AudioBackend {
       pairId: linuxBuiltInPairId,
     ),
   ];
+
+  @override
+  List<Endpoint> enumerate() => catalog;
 
   @override
   MicrophonePermission probePermission() => MicrophonePermission.granted;
@@ -767,4 +775,43 @@ final class _BluetoothBackend with DeviceWatchSupport implements AudioBackend {
 
   @override
   void dispose() => _inner.dispose();
+}
+
+/// Drives the Linux adapter through its backend double's device events, with
+/// the graph started first as a live Session has it.
+final class _LinuxBackendHarness extends EndpointCatalogHarness {
+  _LinuxBackendHarness(List<Endpoint> initial)
+    : this._(initial, _RecordingBackend()..catalog = List.of(initial));
+
+  _LinuxBackendHarness._(super.initial, this.backend)
+    : platform = FlutterAiCommunicationsLinux(backend: backend);
+
+  final _RecordingBackend backend;
+
+  @override
+  final FlutterAiCommunicationsLinux platform;
+
+  Future<_LinuxBackendHarness> started() async {
+    await platform.startNative(captureId: 'usb-in', renderId: 'usb-out');
+    return this;
+  }
+
+  @override
+  Future<void> change(List<Endpoint> next) async {
+    catalog = List.of(next);
+    backend.catalog = List.of(next);
+    backend.deviceEvents.add(null);
+  }
+
+  @override
+  Future<void> changeRoute({String? captureId, String? renderId}) async {
+    backend.bound = PairingSnapshot(captureId: captureId, renderId: renderId);
+    backend.deviceEvents.add(null);
+  }
+
+  @override
+  Future<void> dispose() async {
+    await platform.stopNative();
+    await backend.deviceEvents.close();
+  }
 }

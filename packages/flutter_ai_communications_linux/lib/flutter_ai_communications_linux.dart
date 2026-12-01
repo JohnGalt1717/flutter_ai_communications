@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 import 'package:logging/logging.dart';
@@ -185,8 +186,11 @@ final class FlutterAiCommunicationsLinux
 
   Future<void> _prepareBluetoothCatalog() async {
     try {
+      final before = _enrichedCatalog();
       await _bluetooth.prepare();
-      _publishCatalog();
+      if (!listEquals(before, _enrichedCatalog())) {
+        _publishCatalog();
+      }
     } on Object catch (error, stack) {
       _log.fine('Bluetooth identity prepare failed', error, stack);
     }
