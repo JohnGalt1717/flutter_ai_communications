@@ -56,7 +56,6 @@ final class FlutterAiCommunicationsMacos
   );
   PairingSnapshot _observed = const PairingSnapshot();
   StreamSubscription<void>? _deviceWatch;
-  Timer? _observedPoll;
   var _running = false;
   var _generation = 0;
 
@@ -159,12 +158,9 @@ final class FlutterAiCommunicationsMacos
       _emitObserved(force: true);
       _deviceWatch ??= backend.deviceChanges.listen((_) {
         _catalog.add(backend.enumerate());
-      });
-      backend.startDeviceWatch();
-      _observedPoll?.cancel();
-      _observedPoll = Timer.periodic(const Duration(milliseconds: 250), (_) {
         _emitObserved();
       });
+      backend.startDeviceWatch();
     }
     return started;
   }
@@ -178,8 +174,6 @@ final class FlutterAiCommunicationsMacos
     _deviceWatch?.cancel();
     _deviceWatch = null;
     _backend?.stopDeviceWatch();
-    _observedPoll?.cancel();
-    _observedPoll = null;
     _running = false;
     _backend!.stop();
   }
