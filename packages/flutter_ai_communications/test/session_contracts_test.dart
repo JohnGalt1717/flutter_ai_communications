@@ -1000,15 +1000,13 @@ void main() {
 
         expect(logged.boundPreference, usbFirst);
         expect(session.isStopped, isFalse);
-        expect(
-          records.where(
-            (record) =>
-                record.level == Level.WARNING &&
-                record.message.startsWith('pipeline.preference.bound') &&
-                record.message.contains('result=selectFailed'),
-          ),
-          hasLength(1),
+        final failures = records.where(
+          (record) =>
+              record.message == 'pipeline.preference.bound result=selectFailed',
         );
+        expect(failures, hasLength(1));
+        expect(failures.single.level, Level.WARNING);
+        expect(failures.single.error, isA<StateError>());
         expect(session.diagnostics.observedMatchesDesired, isFalse);
         expect(session.status.code, isNot(SessionStatusCode.stopped));
         platform.selectEndpointsError = null;
@@ -1042,11 +1040,19 @@ void main() {
       'a failed route change at resume is logged, published, and retried',
       () async {
         Session.convergenceDeadline = const Duration(milliseconds: 300);
-        final session = await speakerSession();
+        final records = <LogRecord>[];
+        final logger = Logger.detached('live-pref-resume')..level = Level.ALL;
+        final logSub = logger.onRecord.listen(records.add);
+        final logged = CommunicationsManager(
+          platform: platform,
+          logger: logger,
+        );
+        await logged.bindPreference(speakerOnly);
+        final session = ((await logged.start()) as StartReady).session;
         platform.publishCatalog([...platform.catalog, ...usb]);
         await _microtask();
         await session.pause();
-        await manager.bindPreference(usbFirst);
+        await logged.bindPreference(usbFirst);
         await _microtask();
         expect(session.status.code, SessionStatusCode.paused);
         platform.selectEndpointsError = StateError('route failed');
@@ -1054,6 +1060,14 @@ void main() {
         await session.resume();
         await _microtask();
 
+        final failures = records.where(
+          (record) =>
+              record.message ==
+              'pipeline.route.applied result=selectFailed attempt=1',
+        );
+        expect(failures, hasLength(1));
+        expect(failures.single.level, Level.WARNING);
+        expect(failures.single.error, isA<StateError>());
         expect(session.isPaused, isFalse);
         expect(session.status.code, isNot(SessionStatusCode.paused));
         expect(session.diagnostics.observedMatchesDesired, isFalse);
@@ -1063,6 +1077,8 @@ void main() {
           description: 'the failed resume apply is retried by convergence',
         );
         expect(platform.selectedCaptureId, 'usb-in');
+        await session.stop();
+        await logSub.cancel();
       },
     );
 
