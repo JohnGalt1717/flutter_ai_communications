@@ -5,7 +5,7 @@ import 'package:flutter_ai_communications_shared/flutter_ai_communications_share
 
 /// Default no-op device watch for test and unavailable backends.
 mixin DeviceWatchSupport {
-  /// Core Audio device-list changes.
+  /// Core Audio device-list, default-device, liveness and route changes.
   Stream<void> get deviceChanges => const Stream.empty();
 
   /// Starts listening for [deviceChanges].
@@ -63,7 +63,9 @@ abstract class AudioBackend {
   /// Releases native resources.
   void dispose();
 
-  /// Core Audio device-list changes. Empty until [startDeviceWatch].
+  /// Core Audio device-list, default-device, liveness and route changes. Each
+  /// event pushes the catalog and the [observed] route. Empty until
+  /// [startDeviceWatch].
   Stream<void> get deviceChanges => const Stream.empty();
 
   /// Starts listening for [deviceChanges].
