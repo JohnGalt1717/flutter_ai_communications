@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ffi';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -19,10 +20,13 @@ const _frameBytes = 480;
 /// Pulse / PipeWire-Pulse capture and render.
 final class PulseAudioBackend implements AudioBackend {
   /// Opens `libpulse` and `libpulse-simple`.
-  PulseAudioBackend()
+  ///
+  /// [server] overrides `PULSE_SERVER` for the device watch (`unix:/path`).
+  PulseAudioBackend({this._server})
     : _simple = PulseSimple(DynamicLibrary.open('libpulse-simple.so.0')),
       _async = PulseAsync(DynamicLibrary.open('libpulse.so.0'));
 
+  final String? _server;
   final PulseSimple _simple;
   final PulseAsync _async;
 
@@ -35,9 +39,18 @@ final class PulseAudioBackend implements AudioBackend {
   var _captureGeneration = 0;
   String? _captureId;
   String? _renderId;
-  Isolate? _deviceWatchIsolate;
-  ReceivePort? _deviceWatchPort;
-  SendPort? _deviceWatchControl;
+  Pointer<PaThreadedMainloop> _watchLoop = nullptr;
+  Pointer<PaContext> _watchContext = nullptr;
+  NativeCallable<Void Function(Pointer<PaContext>, Pointer<Void>)>? _watchState;
+  NativeCallable<
+    Void Function(Pointer<PaContext>, Uint32, Uint32, Pointer<Void>)
+  >?
+  _watchEvent;
+  NativeCallable<Void Function(Pointer<PaContext>, Int32, Pointer<Void>)>?
+  _watchSubscribed;
+  var _watchSubscribing = false;
+  StreamSubscription<FileSystemEvent>? _serverWatch;
+  var _deviceWatching = false;
   var _deviceWatchGeneration = 0;
   Isolate? _loopbackIsolate;
   ReceivePort? _loopbackPort;
@@ -223,72 +236,206 @@ final class PulseAudioBackend implements AudioBackend {
 
   @override
   void startDeviceWatch() {
-    if (_deviceWatchIsolate != null) {
+    if (_deviceWatching) {
       return;
     }
-    final generation = ++_deviceWatchGeneration;
-    final port = ReceivePort();
-    _deviceWatchPort = port;
-    void retry() {
-      _deviceWatchIsolate = null;
-      _deviceWatchControl = null;
-      _deviceWatchPort?.close();
-      _deviceWatchPort = null;
-      Future<void>.delayed(const Duration(seconds: 2), () {
-        if (generation != _deviceWatchGeneration || _deviceChanges.isClosed) {
-          return;
-        }
-        startDeviceWatch();
-      });
-    }
+    _deviceWatching = true;
+    _connectDeviceWatch(++_deviceWatchGeneration);
+  }
 
-    port.listen((message) {
-      if (generation != _deviceWatchGeneration) {
-        return;
+  /// Opens one threaded-mainloop context and subscribes to catalog events.
+  ///
+  /// Pulse runs its own thread, so nothing pumps and nothing polls. Every
+  /// callback is a `NativeCallable.listener`: Pulse posts it from its thread
+  /// and Dart runs it on this isolate. A daemon that is not running yet (or went
+  /// away) is waited for with a file watch on its socket directory, not a timer.
+  void _connectDeviceWatch(int generation) {
+    final loop = _async.threadedMainloopNew();
+    if (loop == nullptr) {
+      _waitForServer(generation);
+      return;
+    }
+    final name = 'flutter_ai_communications_watch'.toNativeUtf8();
+    final context = _async.contextNew(
+      _async.threadedMainloopGetApi(loop),
+      name.cast(),
+    );
+    malloc.free(name);
+    if (context == nullptr) {
+      _async.threadedMainloopFree(loop);
+      _waitForServer(generation);
+      return;
+    }
+    _watchLoop = loop;
+    _watchContext = context;
+    _watchSubscribing = false;
+    _watchState =
+        NativeCallable<
+          Void Function(Pointer<PaContext>, Pointer<Void>)
+        >.listener((Pointer<PaContext> _, Pointer<Void> userdata) {
+          _onWatchState(generation);
+        });
+    _watchEvent =
+        NativeCallable<
+          Void Function(Pointer<PaContext>, Uint32, Uint32, Pointer<Void>)
+        >.listener((
+          Pointer<PaContext> _,
+          int type,
+          int index,
+          Pointer<Void> userdata,
+        ) {
+          if (generation == _deviceWatchGeneration &&
+              !_deviceChanges.isClosed) {
+            _deviceChanges.add(null);
+          }
+        });
+    _watchSubscribed =
+        NativeCallable<
+          Void Function(Pointer<PaContext>, Int32, Pointer<Void>)
+        >.listener((Pointer<PaContext> _, int ok, Pointer<Void> userdata) {
+          if (ok == 0 && generation == _deviceWatchGeneration) {
+            _closeDeviceWatch();
+            _waitForServer(generation);
+          }
+        });
+    _async.contextSetStateCallback(
+      context,
+      _watchState!.nativeFunction,
+      nullptr,
+    );
+    _async.contextSetSubscribeCallback(
+      context,
+      _watchEvent!.nativeFunction,
+      nullptr,
+    );
+    _async.threadedMainloopLock(loop);
+    final address = _server?.toNativeUtf8();
+    final connected = _async.contextConnect(
+      context,
+      address?.cast() ?? nullptr,
+      0,
+      nullptr,
+    );
+    if (address != null) {
+      malloc.free(address);
+    }
+    final started = connected < 0 ? -1 : _async.threadedMainloopStart(loop);
+    _async.threadedMainloopUnlock(loop);
+    if (started < 0) {
+      _closeDeviceWatch();
+      _waitForServer(generation);
+    }
+  }
+
+  void _onWatchState(int generation) {
+    if (generation != _deviceWatchGeneration || _watchLoop == nullptr) {
+      return;
+    }
+    final loop = _watchLoop;
+    _async.threadedMainloopLock(loop);
+    final state = _async.contextGetState(_watchContext);
+    var subscribe = false;
+    if (state == paContextReady && !_watchSubscribing) {
+      _watchSubscribing = true;
+      subscribe = true;
+      final op = _async.contextSubscribe(
+        _watchContext,
+        _pulseSubscribeMask,
+        _watchSubscribed!.nativeFunction.cast(),
+        nullptr,
+      );
+      if (op != nullptr) {
+        _async.operationUnref(op);
       }
-      if (message is SendPort) {
-        _deviceWatchControl = message;
-        return;
-      }
-      if (message == 'failed') {
-        retry();
-        return;
-      }
-      if (!_deviceChanges.isClosed) {
-        _deviceChanges.add(null);
+    }
+    _async.threadedMainloopUnlock(loop);
+    if (subscribe) {
+      // Anything that changed before the subscription was live is not an event.
+      _deviceChanges.add(null);
+    } else if (state == paContextFailed || state == paContextTerminated) {
+      _closeDeviceWatch();
+      _waitForServer(generation);
+    }
+  }
+
+  /// Waits for the Pulse daemon with an inotify watch on its socket directory.
+  ///
+  /// libpulse raises no event for a daemon that appears later (`NOFAIL` does
+  /// not wait for it either), so the file system is the event source. Each
+  /// change in the directory tries one connect; a failed try waits again.
+  void _waitForServer(int generation) {
+    if (generation != _deviceWatchGeneration) {
+      return;
+    }
+    _serverWatch?.cancel();
+    final directory = _pulseServerDirectory();
+    if (directory == null) {
+      return;
+    }
+    _serverWatch = directory.watch().listen((_) {
+      _serverWatch?.cancel();
+      _serverWatch = null;
+      if (generation == _deviceWatchGeneration && _watchLoop == nullptr) {
+        _connectDeviceWatch(generation);
       }
     });
-    Isolate.spawn(_deviceWatchMain, port.sendPort).then(
-      (isolate) {
-        if (generation != _deviceWatchGeneration || _deviceWatchPort != port) {
-          isolate.kill(priority: Isolate.immediate);
-          return;
-        }
-        _deviceWatchIsolate = isolate;
-      },
-      onError: (_) {
-        if (generation != _deviceWatchGeneration || _deviceWatchPort != port) {
-          return;
-        }
-        retry();
-      },
-    );
+  }
+
+  /// The directory holding the daemon's socket, or its nearest existing parent.
+  Directory? _pulseServerDirectory() {
+    final env = Platform.environment;
+    String? socket;
+    final server = _server ?? env['PULSE_SERVER'];
+    if (server != null && server.isNotEmpty) {
+      final unix = server.split(' ').where((s) => s.startsWith('unix:'));
+      if (unix.isEmpty) {
+        return null; // A TCP daemon has no local file to watch.
+      }
+      socket = unix.first.substring('unix:'.length);
+    } else {
+      final runtime =
+          env['PULSE_RUNTIME_PATH'] ?? '${env['XDG_RUNTIME_DIR']}/pulse';
+      socket = '$runtime/native';
+    }
+    var directory = File(socket).parent;
+    while (!directory.existsSync() && directory.parent.path != directory.path) {
+      directory = directory.parent;
+    }
+    return directory;
+  }
+
+  void _closeDeviceWatch() {
+    final loop = _watchLoop;
+    final context = _watchContext;
+    _watchLoop = nullptr;
+    _watchContext = nullptr;
+    if (loop != nullptr) {
+      if (context != nullptr) {
+        _async.threadedMainloopLock(loop);
+        _async.contextDisconnect(context);
+        _async.threadedMainloopUnlock(loop);
+      }
+      _async.threadedMainloopStop(loop);
+      if (context != nullptr) {
+        _async.contextUnref(context);
+      }
+      _async.threadedMainloopFree(loop);
+    }
+    _watchState?.close();
+    _watchEvent?.close();
+    _watchSubscribed?.close();
+    _watchState = null;
+    _watchEvent = null;
+    _watchSubscribed = null;
   }
 
   @override
   void stopDeviceWatch() {
+    _deviceWatching = false;
     _deviceWatchGeneration++;
-    _deviceWatchControl?.send('stop');
-    _deviceWatchControl = null;
-    final isolate = _deviceWatchIsolate;
-    _deviceWatchIsolate = null;
-    _deviceWatchPort?.close();
-    _deviceWatchPort = null;
-    if (isolate != null) {
-      Future<void>.delayed(const Duration(milliseconds: 200), () {
-        isolate.kill(priority: Isolate.immediate);
-      });
-    }
+    unawaited(_serverWatch?.cancel());
+    _serverWatch = null;
+    _closeDeviceWatch();
   }
 
   @override
@@ -979,124 +1126,3 @@ Future<void> _captureMain(_CaptureStart start) async {
 }
 
 const _pulseSubscribeMask = 0x0001 | 0x0002 | 0x0080 | 0x0200;
-
-Future<void> _deviceWatchMain(SendPort send) async {
-  final control = ReceivePort();
-  send.send(control.sendPort);
-  var running = true;
-  control.listen((_) {
-    running = false;
-  });
-  late final PulseAsync async;
-  try {
-    async = PulseAsync(DynamicLibrary.open('libpulse.so.0'));
-  } on Object {
-    control.close();
-    send.send('failed');
-    return;
-  }
-  final loop = async.mainloopNew();
-  if (loop == nullptr) {
-    control.close();
-    send.send('failed');
-    return;
-  }
-  final api = async.mainloopGetApi(loop);
-  final name = 'flutter_ai_communications_watch'.toNativeUtf8();
-  final context = async.contextNew(api, name.cast());
-  malloc.free(name);
-  if (context == nullptr) {
-    async.mainloopFree(loop);
-    control.close();
-    send.send('failed');
-    return;
-  }
-  if (async.contextConnect(context, nullptr, 0, nullptr) < 0) {
-    async.contextUnref(context);
-    async.mainloopFree(loop);
-    control.close();
-    send.send('failed');
-    return;
-  }
-  var ready = false;
-  for (var i = 0; i < 2000; i++) {
-    final state = async.contextGetState(context);
-    if (state == paContextReady) {
-      ready = true;
-      break;
-    }
-    if (state == paContextFailed || state == paContextTerminated) {
-      break;
-    }
-    async.mainloopIterate(loop, 1, nullptr);
-  }
-  if (!ready) {
-    async.contextDisconnect(context);
-    async.contextUnref(context);
-    async.mainloopFree(loop);
-    control.close();
-    send.send('failed');
-    return;
-  }
-  final callable =
-      NativeCallable<
-        Void Function(Pointer<PaContext>, Uint32, Uint32, Pointer<Void>)
-      >.listener((
-        Pointer<PaContext> context,
-        int type,
-        int index,
-        Pointer<Void> userdata,
-      ) {
-        send.send(null);
-      });
-  async.contextSetSubscribeCallback(context, callable.nativeFunction, nullptr);
-  var subscribeOk = false;
-  final success =
-      NativeCallable<
-        Void Function(Pointer<PaContext>, Int32, Pointer<Void>)
-      >.listener((Pointer<PaContext> context, int ok, Pointer<Void> userdata) {
-        subscribeOk = ok != 0;
-      });
-  final op = async.contextSubscribe(
-    context,
-    _pulseSubscribeMask,
-    success.nativeFunction.cast(),
-    nullptr,
-  );
-  try {
-    if (op == nullptr) {
-      send.send('failed');
-      return;
-    }
-    var finished = false;
-    for (var i = 0; i < 2000; i++) {
-      if (async.operationGetState(op) != paOperationRunning) {
-        finished = true;
-        break;
-      }
-      async.mainloopIterate(loop, 1, nullptr);
-    }
-    async.operationUnref(op);
-    if (!finished || !subscribeOk) {
-      send.send('failed');
-      return;
-    }
-    while (running) {
-      final state = async.contextGetState(context);
-      if (state == paContextFailed || state == paContextTerminated) {
-        send.send('failed');
-        return;
-      }
-      async.mainloopIterate(loop, 0, nullptr);
-      // Yield so the control port can deliver stop.
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-  } finally {
-    success.close();
-    callable.close();
-    async.contextDisconnect(context);
-    async.contextUnref(context);
-    async.mainloopFree(loop);
-    control.close();
-  }
-}

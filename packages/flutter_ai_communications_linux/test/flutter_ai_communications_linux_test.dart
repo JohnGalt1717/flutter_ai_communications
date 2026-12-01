@@ -455,13 +455,13 @@ void main() {
     expect(parseBusctlUint('u 0x420'), 0x420);
   });
 
-  test('enumerate retries when Pulse catalog is briefly empty', () async {
+  test('enumerate is one snapshot: an empty catalog is not retried', () async {
     final backend = _FlakyCatalogBackend();
     final adapter = FlutterAiCommunicationsLinux(backend: backend);
     addTearDown(adapter.stopNative);
     final catalog = await adapter.enumerateEndpoints();
-    expect(catalog.map((endpoint) => endpoint.id), contains('usb-in'));
-    expect(backend.enumerateCalls, greaterThan(1));
+    expect(catalog, isEmpty);
+    expect(backend.enumerateCalls, 1);
   });
 
   test('endpoint catalog emits before startNative', () async {

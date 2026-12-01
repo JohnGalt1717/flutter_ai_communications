@@ -121,6 +121,9 @@ final class PaSimple extends Opaque {}
 /// Opaque Pulse mainloop.
 final class PaMainloop extends Opaque {}
 
+/// Opaque Pulse threaded mainloop.
+final class PaThreadedMainloop extends Opaque {}
+
 /// Opaque Pulse mainloop API.
 final class PaMainloopApi extends Opaque {}
 
@@ -318,6 +321,58 @@ final class PulseAsync {
             Void Function(Pointer<PaMainloop>),
             void Function(Pointer<PaMainloop>)
           >('pa_mainloop_free'),
+      threadedMainloopNew = lib
+          .lookupFunction<
+            Pointer<PaThreadedMainloop> Function(),
+            Pointer<PaThreadedMainloop> Function()
+          >('pa_threaded_mainloop_new'),
+      threadedMainloopGetApi = lib
+          .lookupFunction<
+            Pointer<PaMainloopApi> Function(Pointer<PaThreadedMainloop>),
+            Pointer<PaMainloopApi> Function(Pointer<PaThreadedMainloop>)
+          >('pa_threaded_mainloop_get_api'),
+      threadedMainloopStart = lib
+          .lookupFunction<
+            Int32 Function(Pointer<PaThreadedMainloop>),
+            int Function(Pointer<PaThreadedMainloop>)
+          >('pa_threaded_mainloop_start'),
+      threadedMainloopStop = lib
+          .lookupFunction<
+            Void Function(Pointer<PaThreadedMainloop>),
+            void Function(Pointer<PaThreadedMainloop>)
+          >('pa_threaded_mainloop_stop'),
+      threadedMainloopFree = lib
+          .lookupFunction<
+            Void Function(Pointer<PaThreadedMainloop>),
+            void Function(Pointer<PaThreadedMainloop>)
+          >('pa_threaded_mainloop_free'),
+      threadedMainloopLock = lib
+          .lookupFunction<
+            Void Function(Pointer<PaThreadedMainloop>),
+            void Function(Pointer<PaThreadedMainloop>)
+          >('pa_threaded_mainloop_lock'),
+      threadedMainloopUnlock = lib
+          .lookupFunction<
+            Void Function(Pointer<PaThreadedMainloop>),
+            void Function(Pointer<PaThreadedMainloop>)
+          >('pa_threaded_mainloop_unlock'),
+      contextSetStateCallback = lib
+          .lookupFunction<
+            Void Function(
+              Pointer<PaContext>,
+              Pointer<
+                NativeFunction<Void Function(Pointer<PaContext>, Pointer<Void>)>
+              >,
+              Pointer<Void>,
+            ),
+            void Function(
+              Pointer<PaContext>,
+              Pointer<
+                NativeFunction<Void Function(Pointer<PaContext>, Pointer<Void>)>
+              >,
+              Pointer<Void>,
+            )
+          >('pa_context_set_state_callback'),
       contextNew = lib
           .lookupFunction<
             Pointer<PaContext> Function(Pointer<PaMainloopApi>, Pointer<Char>),
@@ -549,6 +604,36 @@ final class PulseAsync {
 
   /// Frees a mainloop.
   final void Function(Pointer<PaMainloop>) mainloopFree;
+
+  /// Creates a threaded mainloop; Pulse runs it on its own thread once started.
+  final Pointer<PaThreadedMainloop> Function() threadedMainloopNew;
+
+  /// Mainloop API of a threaded mainloop.
+  final Pointer<PaMainloopApi> Function(Pointer<PaThreadedMainloop>)
+  threadedMainloopGetApi;
+
+  /// Starts the mainloop thread.
+  final int Function(Pointer<PaThreadedMainloop>) threadedMainloopStart;
+
+  /// Stops and joins the mainloop thread. The lock must not be held.
+  final void Function(Pointer<PaThreadedMainloop>) threadedMainloopStop;
+
+  /// Frees a stopped threaded mainloop.
+  final void Function(Pointer<PaThreadedMainloop>) threadedMainloopFree;
+
+  /// Locks the mainloop; every context call from another thread needs it.
+  final void Function(Pointer<PaThreadedMainloop>) threadedMainloopLock;
+
+  /// Unlocks the mainloop.
+  final void Function(Pointer<PaThreadedMainloop>) threadedMainloopUnlock;
+
+  /// Sets the context state callback.
+  final void Function(
+    Pointer<PaContext>,
+    Pointer<NativeFunction<Void Function(Pointer<PaContext>, Pointer<Void>)>>,
+    Pointer<Void>,
+  )
+  contextSetStateCallback;
 
   /// Creates a context.
   final Pointer<PaContext> Function(Pointer<PaMainloopApi>, Pointer<Char>)
