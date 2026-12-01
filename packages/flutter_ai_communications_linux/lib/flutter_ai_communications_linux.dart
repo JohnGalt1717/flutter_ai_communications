@@ -58,6 +58,7 @@ final class FlutterAiCommunicationsLinux
   PairingSnapshot _observed = const PairingSnapshot();
   NativeFormatReport _lastNativeFormats = const NativeFormatReport();
   StreamSubscription<void>? _catalogWatch;
+  StreamSubscription<void>? _bluetoothWatch;
   var _running = false;
   var _generation = 0;
   var _includeSound = false;
@@ -169,6 +170,8 @@ final class FlutterAiCommunicationsLinux
     _catalogWatch = _backend.deviceChanges.listen((_) {
       _publishCatalog();
     });
+    _bluetooth.startWatch();
+    _bluetoothWatch = _bluetooth.changes.listen((_) => _publishIfChanged());
   }
 
   void _maybeStopCatalogWatch() {
@@ -178,18 +181,26 @@ final class FlutterAiCommunicationsLinux
     _catalogWatch?.cancel();
     _catalogWatch = null;
     _backend.stopDeviceWatch();
+    unawaited(_bluetoothWatch?.cancel());
+    _bluetoothWatch = null;
+    _bluetooth.stopWatch();
   }
 
   Future<void> _prepareBluetoothCatalog() async {
     try {
       await _bluetooth.prepare();
-      final handedOut = _handedOut;
-      final next = _enrichedCatalog();
-      if (!listEquals(handedOut, next)) {
-        _publishCatalog(next);
-      }
+      _publishIfChanged();
     } on Object catch (error, stack) {
       _log.fine('Bluetooth identity prepare failed', error, stack);
+    }
+  }
+
+  /// Publishes the catalog only when the Bluetooth identity changed it.
+  void _publishIfChanged() {
+    final handedOut = _handedOut;
+    final next = _enrichedCatalog();
+    if (!listEquals(handedOut, next)) {
+      _publishCatalog(next);
     }
   }
 
