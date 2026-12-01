@@ -1415,7 +1415,11 @@ final class Session {
   }
 
   void _onCatalog(List<Endpoint> catalog) {
+    final capabilities = _byId(_desired.captureId)?.capabilities;
     _catalog = List<Endpoint>.of(catalog);
+    if (_byId(_desired.captureId)?.capabilities != capabilities) {
+      _adoptAcousticProfile();
+    }
     if (!_preferenceControlled) {
       final renderGone =
           _explicitRenderId != null && _byId(_explicitRenderId) == null;

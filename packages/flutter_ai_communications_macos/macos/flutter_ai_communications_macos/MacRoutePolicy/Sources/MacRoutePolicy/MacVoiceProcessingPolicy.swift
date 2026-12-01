@@ -70,6 +70,17 @@ public enum MacVoiceProcessingPolicy {
         processing(voiceProcessingEnabled: voiceProcessingDeviceUID == deviceUID)
     }
 
+    /// The device UID VoiceProcessingIO is still bound to. A device that left
+    /// the device list is no longer bound, even if it returns under the same
+    /// UID: the running graph does not rebind by itself.
+    public static func stillBoundDeviceUID(
+        _ boundUID: String?,
+        presentUIDs: Set<String>
+    ) -> String? {
+        guard let boundUID, presentUIDs.contains(boundUID) else { return nil }
+        return boundUID
+    }
+
     /// Pair key from Core Audio hardware metadata. Only the built-in transport
     /// is the built-in Pair; a PCIe interface is its own device, never the
     /// built-in speakers' Pair. `relatedUIDs` is the Core Audio clique of the

@@ -174,6 +174,22 @@ private func enable(
     )
 }
 
+@Test func aBoundDeviceThatLeftTheDeviceListIsNoLongerBound() {
+    #expect(
+        MacVoiceProcessingPolicy.stillBoundDeviceUID(
+            "AA-BB-CC:input",
+            presentUIDs: ["built-in-mic", "AA-BB-CC:input"]
+        ) == "AA-BB-CC:input"
+    )
+    #expect(
+        MacVoiceProcessingPolicy.stillBoundDeviceUID(
+            "AA-BB-CC:input",
+            presentUIDs: ["built-in-mic"]
+        ) == nil
+    )
+    #expect(MacVoiceProcessingPolicy.stillBoundDeviceUID(nil, presentUIDs: ["x"]) == nil)
+}
+
 @Test func builtInTransportIsTheBuiltInPair() {
     #expect(
         MacVoiceProcessingPolicy.pairIdentity(

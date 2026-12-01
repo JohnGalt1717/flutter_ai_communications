@@ -74,13 +74,18 @@ void main() {
     );
   });
 
-  test('a pci transport is not the built-in Pair (#122)', () {
-    final pcieInput = macosPairId(
-      routeClass: RouteClass.speakerphone,
-      id: 'PcieInterface:input',
+  test('a pci transport is a wired device with its own Pair (#122)', () {
+    expect(
+      macosRouteClass(name: 'Built-in Microphone', transport: 'pci'),
+      RouteClass.wired,
+    );
+    String pair(String uid, {List<String> related = const []}) => macosPairId(
+      routeClass: RouteClass.wired,
+      id: uid,
       name: 'PCIe Interface',
-      uid: 'PcieInterface:input',
+      uid: uid,
       transport: 'pci',
+      relatedUids: related,
     );
     final builtInSpeakers = macosPairId(
       routeClass: RouteClass.speakerphone,
@@ -89,8 +94,15 @@ void main() {
       uid: 'BuiltInSpeakerDevice',
       transport: 'bltn',
     );
-    expect(pcieInput, isNot(macosBuiltInPairId));
-    expect(pcieInput, isNot(builtInSpeakers));
+
+    // The card's input and output are one Pair; the speakers are another.
+    expect(
+      pair('PcieInput', related: ['PcieOutput']),
+      pair('PcieOutput', related: ['PcieInput']),
+    );
+    expect(pair('PcieInput', related: ['PcieOutput']), 'PcieInput|PcieOutput');
+    expect(pair('PcieInput'), isNot(builtInSpeakers));
+    expect(builtInSpeakers, macosBuiltInPairId);
   });
 
   test('USB name containing speaker stays wired, not built-in', () {

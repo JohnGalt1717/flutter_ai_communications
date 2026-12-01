@@ -168,7 +168,7 @@ final class CommunicationsManager {
       _log(PipelineLog.permission, {'requested': false, 'result': 'skipped'});
     }
 
-    late final List<Endpoint> catalog;
+    late List<Endpoint> catalog;
     late final EndpointPreference resolvedPreference;
     late final PreferenceResolution resolution;
     await _platform.beginCatalogObservation();
@@ -227,6 +227,10 @@ final class CommunicationsManager {
             NativeGraphStart.started => const StartFailed(),
           };
         }
+        // Capabilities are observed on the running graph; the idle catalog
+        // above predates them and the Session is not yet listening for the
+        // platform's post-start push.
+        catalog = await _platform.enumerateEndpoints();
       }
     } finally {
       await _platform.endCatalogObservation();

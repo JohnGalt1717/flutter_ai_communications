@@ -86,7 +86,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
   private var isRebuildingGraph = false
   private let maxScheduledPlaybackBuffers = 12
   private let edgeSampleRate = 24_000.0
-  /// Engine stop/start stay off the UI thread (Fieldist MacOSAudioEngine).
+  /// Engine stop/start stay off the UI thread.
   private let audioQueue = DispatchQueue(
     label: "fac.macos.audio",
     qos: .userInitiated
@@ -269,7 +269,25 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
   }
 
   fileprivate func emitCatalogFromWatch() {
+    dropProcessingOfDevicesThatLeft()
     emitCatalog()
+  }
+
+  /// A device VoiceProcessingIO was bound to that left the device list is no
+  /// longer bound, even if it comes back under the same UID, so the catalog
+  /// must not keep reporting aec/ns/agc for it.
+  private func dropProcessingOfDevicesThatLeft() {
+    let present = Set(audioDeviceIDs().compactMap { stringProperty($0, kAudioDevicePropertyDeviceUID) })
+    observedLock.lock()
+    defer { observedLock.unlock() }
+    observedGraph.voiceProcessingCaptureUID = MacVoiceProcessingPolicy.stillBoundDeviceUID(
+      observedGraph.voiceProcessingCaptureUID,
+      presentUIDs: present
+    )
+    observedGraph.voiceProcessingRenderUID = MacVoiceProcessingPolicy.stillBoundDeviceUID(
+      observedGraph.voiceProcessingRenderUID,
+      presentUIDs: present
+    )
   }
 
   private func startDeviceWatch() {
@@ -427,7 +445,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     presentId(selectedRenderId) != nil || presentId(selectedCaptureId) == nil
   }
 
-  /// Fieldist `configureGraph`: stop before reset, 1ch tap before start, no
+  /// Graph configure order: stop before reset, 1ch tap before start, no
   /// `player.play()` here. Recreate only when the graph is cold or in-place
   /// configure fails.
   private func startEngine(recreate: Bool) throws {
@@ -591,7 +609,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     captureConverterToRate = 0
   }
 
-  /// Fieldist `endSession` / `configureGraph` order: tap off, VP off,
+  /// Graph teardown order: tap off, VP off,
   /// player.stop, engine.stop. `reset()` only after stop, never on a live graph.
   private func stopGraph() {
     guard let engine else { return }
@@ -696,7 +714,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       return
     }
     let processed = node.outputFormat(forBus: 0)
-    // Fieldist: 1ch tap only. A stereo fallback here is what Join logged as
+    // 1ch tap only. A stereo fallback here logged
     // rate=44100 ch=2 then -10868 on engine.start().
     let oneChannel = captureTapFormat(
       inputFormat: processed,
@@ -974,7 +992,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
         self.scheduledPlaybackBuffers = max(0, self.scheduledPlaybackBuffers - 1)
       }
     }
-    // Fieldist: player.play() on the method-channel thread after an IO cycle.
+    // player.play() runs on the method-channel thread after an IO cycle.
     // Calling it during configureGraph throws "player did not see an IO cycle".
     if !player.isPlaying {
       var thrown: NSError?
@@ -1372,7 +1390,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       return "wired"
     }
     // Built-in from transport only — do not classify from display-name words (issue #90).
-    if t.contains("bltn") || t.contains("pci") {
+    if t.contains("bltn") {
       return "speakerphone"
     }
     return "wired"

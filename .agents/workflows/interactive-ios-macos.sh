@@ -390,10 +390,10 @@ if want_macos; then
   step "If macOS asks for Microphone, Allow this app."
   pause "Press Enter when the example is up on this Mac."
 
-  stage "macOS — pci built-in Pair (#100 C)"
+  stage "macOS — built-in Pair (#100 C)"
   say "Idle or lobby. Built-in mic and speakers should share Pair id built-in."
-  step "Tell the agent to screenshot Endpoints. Confirm one built-in Pair, not two pci strangers."
-  record_row macos-pci-builtin 100
+  step "Tell the agent to screenshot Endpoints. Confirm one built-in Pair (transport bltn), not two strangers."
+  record_row macos-builtin-pair 100
 
   stage "macOS — AirPods after start (#92 A2 / #89)"
   step "System Settings → Sound → Output: AirPods (or similar) as default."

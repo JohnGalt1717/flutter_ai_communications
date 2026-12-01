@@ -198,6 +198,66 @@ void main() {
     });
   });
 
+  group('observed Endpoint capabilities', () {
+    List<Endpoint> airPods({required bool processing}) => [
+      Endpoint(
+        id: 'airpods-in',
+        name: 'Generic BT Audio',
+        routeClass: RouteClass.bluetooth,
+        isCapture: true,
+        pairId: 'airpods',
+        capabilities: EndpointCapabilities(aec: processing, ns: processing),
+      ),
+      Endpoint(
+        id: 'airpods-out',
+        name: 'Generic BT Audio',
+        routeClass: RouteClass.bluetooth,
+        isCapture: false,
+        pairId: 'airpods',
+        capabilities: EndpointCapabilities(aec: processing, ns: processing),
+      ),
+    ];
+
+    setUp(() => platform.catalog = airPods(processing: false));
+
+    test('the post-start catalog reaches the Session classification', () async {
+      platform.catalogAfterStart = airPods(processing: true);
+      final session = await ready();
+      final profile = session.diagnostics.acousticProfile!;
+      expect(profile.family, AcousticFamily.communicationsHeadset);
+      expect(profile.provenance, ProfileProvenance.nativeCapabilities);
+    });
+
+    test('a catalog push that adds aec and ns re-classifies', () async {
+      final session = await ready();
+      expect(
+        session.diagnostics.acousticProfile!.provenance,
+        isNot(ProfileProvenance.nativeCapabilities),
+      );
+
+      platform.publishCatalog(airPods(processing: true));
+      await settle();
+
+      final profile = session.diagnostics.acousticProfile!;
+      expect(profile.family, AcousticFamily.communicationsHeadset);
+      expect(profile.provenance, ProfileProvenance.nativeCapabilities);
+    });
+
+    test('a mic without VoiceProcessingIO stays unverified', () async {
+      platform.nativeEchoPath = EchoPath.open;
+      platform.catalogAfterStart = airPods(processing: false);
+      final session = await ready();
+      platform.publishCatalog(airPods(processing: false));
+      await settle();
+
+      expect(
+        session.diagnostics.acousticProfile!.provenance,
+        isNot(ProfileProvenance.nativeCapabilities),
+      );
+      expect(session.diagnostics.baselineStep, BaselinePolicy.openEchoStep);
+    });
+  });
+
   group('unreported Echo path', () {
     test('behaves as before: no gate, local Barge-in', () async {
       final session = await ready();
