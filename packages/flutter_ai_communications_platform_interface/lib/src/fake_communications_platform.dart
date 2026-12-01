@@ -247,6 +247,9 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   /// Native playback Format after a Pair change, keyed by render Endpoint id.
   Map<String, AudioFormat> nativePlaybackByEndpointId = {};
 
+  /// Echo path the fake graph reports after start, reset, or Endpoint apply.
+  EchoPath nativeEchoPath = EchoPath.unreported;
+
   AudioFormat? _requestedCaptureFormat;
   AudioFormat? _requestedPlaybackFormat;
 
@@ -462,6 +465,7 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
       failures: capture == null
           ? const []
           : negotiator.failures(selected: capture, rejected: rejected),
+      echoPath: nativeEchoPath,
     );
   }
 

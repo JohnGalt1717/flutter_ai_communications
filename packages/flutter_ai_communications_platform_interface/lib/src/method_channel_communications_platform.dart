@@ -188,6 +188,7 @@ class MethodChannelCommunicationsPlatform
           _formatFrom(map['nativePlaybackFormat']) ??
           _formatFrom(map['playbackFormat']),
       failures: _failuresFrom(map['formatFailures']),
+      echoPath: EchoPath.fromWire(map['echoPath']),
     );
   }
 

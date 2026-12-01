@@ -11,6 +11,7 @@ export 'src/capture_processor.dart';
 export 'src/conversion_path.dart';
 export 'src/format_negotiator.dart';
 export 'src/barge_in.dart';
+export 'src/echo_guard.dart';
 export 'src/endpoint.dart';
 export 'src/endpoint_preference.dart';
 export 'src/pairing.dart';

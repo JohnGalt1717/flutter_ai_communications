@@ -5,6 +5,11 @@
 /// AEC still needs one duplex AVAudioEngine: separate AudioQueues recreate
 /// the Scribe speaker leak because capture never receives the rendered
 /// playback reference.
+///
+/// Native enables VoiceProcessingIO only when capture and render are the same
+/// hardware Pair (`MacVoiceProcessingPolicy` in `MacRoutePolicy`) and reports
+/// the Echo path it has. Any other duplex route is open and the Session
+/// applies its Render gate (ADR-0033).
 final class MacosVoiceProcessingPolicy {
   /// Creates a policy.
   const MacosVoiceProcessingPolicy();
@@ -32,12 +37,7 @@ final class MacosVoiceProcessingPolicy {
   /// Disable VoiceProcessingIO before stopping the engine.
   static const mustDisableVoiceProcessingBeforeEngineStop = true;
 
-  /// Noise cancelling asks the platform for VoiceProcessingIO.
-  static bool shouldEnableVoiceProcessing(bool noiseCancelling) =>
-      noiseCancelling;
-
-  static String? _presentId(String? id) =>
-      id == null || id.isEmpty ? null : id;
+  static String? _presentId(String? id) => id == null || id.isEmpty ? null : id;
 
   /// Capture-only omits render. Both missing keeps duplex.
   static bool wantsCapture(String? captureId, String? renderId) {

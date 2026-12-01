@@ -121,3 +121,15 @@ jobs:
       - name: Swift test IosRoutePolicy
         working-directory: packages/flutter_ai_communications_ios/ios/flutter_ai_communications_ios/IosRoutePolicy
         run: swift test
+
+  macos-route-policy:
+    name: macOS route policy (Swift)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Swift test MacRoutePolicy
+        working-directory: packages/flutter_ai_communications_macos/macos/flutter_ai_communications_macos/MacRoutePolicy
+        run: swift test

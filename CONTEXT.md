@@ -89,8 +89,16 @@ A Session mode where capture and playback both stop, and the Session object is k
 _Avoid_: stop (that ends the Session), hold (internal Isolation trick)
 
 **Noise cancelling**:
-A Session option that asks the platform for AEC/NS/AGC and, on iOS, Isolation. When Isolation is off or undetectable, the Session emits Isolation events and raises the sound floor.
+A Session option that asks the platform for AEC/NS/AGC and, on iOS, Isolation. When Isolation is off or undetectable, the Session emits Isolation events and raises the sound floor. When the platform reports an open Echo path, the Session also applies the Render gate.
 _Avoid_: ANC (headset hardware)
+
+**Echo path**:
+Whether the Observed Pair's capture can hear the Session's own render, as the native graph reports it after start, reset, or Endpoint apply. Cancelled: native echo cancellation is active on the route (macOS VoiceProcessingIO on a same-device Pair). Open: nothing cancels it, because capture and render are different devices or the platform could not enable processing. Unreported: the platform does not say, and the Session adds no echo policy.
+_Avoid_: echo mode, AEC state, route echo
+
+**Render gate**:
+The Session's half-duplex protection on an open Echo path while Noise cancelling is on. While the Session renders, plus a short tail, the Capture stream carries silence frames and local Barge-in is not detected. The Baseline sound floor is also raised to the open-air step. Local Barge-in is allowed only when the Echo path is not open.
+_Avoid_: mute (that is the user's Mute), duck, half-duplex (as the type name), echo suppression
 
 **Isolation event**:
 A Session signal that Isolation is required, still off, or unavailable. The host owns every prompt string and dialog.

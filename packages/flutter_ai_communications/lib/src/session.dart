@@ -43,6 +43,7 @@ final class Session {
          processor: preference.processor,
        ),
        _bargeIn = BargeIn(),
+       _echo = EchoGuard(enabled: preference.noiseCancelling),
        _playback = PlaybackTimeline(sampleRate: playbackFormat.sampleRate),
        _captureController = StreamController<Uint8List>.broadcast(),
        _isolationController = StreamController<IsolationEvent>.broadcast(),
@@ -126,6 +127,7 @@ final class Session {
   final Logger _logger;
   final SoundFloor _floor;
   final BargeIn _bargeIn;
+  final EchoGuard _echo;
   final PlaybackTimeline _playback;
   final EndpointPreference _endpoints;
   final StreamController<Uint8List> _captureController;
@@ -272,6 +274,7 @@ final class Session {
       formatFailures: List<FormatCandidateFailure>.unmodifiable(
         _formatFailures,
       ),
+      echoPath: _echo.path,
       acousticProfile: _floor.profile,
       baselineStep: _floor.profile?.baselineStep,
       profileConfidence: _floor.profile?.confidence,
@@ -446,6 +449,7 @@ final class Session {
       return;
     }
     _bargeIn.onPlay();
+    _echo.markRendering();
     _playback.schedule(bytes);
     _log(PipelineLog.playback, {
       'event': 'accepted',
@@ -1162,7 +1166,7 @@ final class Session {
       return;
     }
     const classifier = AcousticClassifier();
-    final profile = classifier.classify(endpoint);
+    final profile = classifier.classify(endpoint, openEchoPath: _echo.isActive);
     _floor.setProfile(profile);
     _log(PipelineLog.profileClassified, {
       'family': profile.family.name,
@@ -1194,6 +1198,30 @@ final class Session {
       'capturePath': _captureConversionPath.name,
       'playbackPath': _playbackConversionPath.name,
     });
+    _adoptEchoPath(adopted.echoPath);
+  }
+
+  /// Adopts the Echo path the native graph reported and logs the effective
+  /// echo config. The Baseline follows the path, so a profile already adopted
+  /// is classified again when the path changed (and logs its Baseline step).
+  void _adoptEchoPath(EchoPath path) {
+    final changed = _echo.path != path;
+    _echo.path = path;
+    if (changed && _floor.profile != null) {
+      _adoptAcousticProfile();
+    }
+    _log(PipelineLog.echo, {
+      'path': path.name,
+      'gate': _echo.isActive ? 'render' : 'none',
+      'tailMs': _echo.tail.inMilliseconds,
+      'bargeIn': switch (bargeInPolicy) {
+        BargeInPolicy.remoteVad => 'remoteVad',
+        BargeInPolicy.local when _echo.allowsLocalBargeIn => 'local',
+        BargeInPolicy.local => 'disabled',
+      },
+      'captureId': _applied.captureId,
+      'renderId': _applied.renderId,
+    });
   }
 
   Uint8List _processCapture(Uint8List bytes) {
@@ -1205,16 +1233,20 @@ final class Session {
         : AudioTranscoder.working.sampleRate;
     _bargeIn.remember(working, rate);
     if (bargeInPolicy == BargeInPolicy.local &&
+        _echo.allowsLocalBargeIn &&
         _bargeIn.playbackActive &&
         _bargeIn.isVoice(working, rate)) {
       unawaited(_flushBargeIn(rate));
     }
-    final gated = _floor.apply(
-      working,
-      sampleRate: rate,
-      routeClass: _selectedRouteClass(),
-      isolationMissing: _isolationMissing,
-    );
+    _playback.observe();
+    final gated = _echo.isGating(_playback.remaining)
+        ? Uint8List(working.length)
+        : _floor.apply(
+            working,
+            sampleRate: rate,
+            routeClass: _selectedRouteClass(),
+            isolationMissing: _isolationMissing,
+          );
     return captureFormat.encoding == AudioEncoding.pcm16le
         ? gated
         : _floorTranscoder.fromWorking(gated, captureFormat);

@@ -2,6 +2,7 @@
 
 ## 0.0.1
 
+* macOS enables VoiceProcessingIO only when capture and render are the same hardware Pair (built-in, one Bluetooth or USB headset), reports the Echo path it has (`cancelled` or `open`) in the start, reset, and Endpoint-apply result, and reports Endpoint aec/ns/agc true only for Pairs with both a capture and a render side. On an open Echo path the Session applies the Render gate: silence frames while it renders plus a 500 ms tail, the open-air Baseline sound floor, and no local Barge-in. macOS logs `fac.audio config ...` and the Session logs `pipeline.echo.path` at start (#122, ADR-0033).
 * iOS, macOS, web, and Linux `startNative` report the Native Format the graph actually opened. Session conversion uses that report instead of assuming the requested edge Format.
 * iOS speakerphone ↔ handset `selectEndpoints` applies the port override on the live graph and does not restart the engine. Accessory input changes may still rebuild.
 * Web render selection closes and reopens `AudioContext` so a live pick and the next Session apply the Desired sink. Observed render is the applied sink, never the requested id.

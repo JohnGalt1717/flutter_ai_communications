@@ -110,7 +110,11 @@ final class AcousticClassifier {
   /// Classifies [endpoint] using native family, then the registry, then Route
   /// class. Registry hardware noise processing lowers a headset Baseline only
   /// when the matched product is that family.
-  AcousticProfile classify(Endpoint endpoint) {
+  ///
+  /// [openEchoPath] raises the Baseline to [BaselinePolicy.openEchoStep]: a
+  /// microphone that hears its own render needs the open-air floor whatever
+  /// the Endpoint is.
+  AcousticProfile classify(Endpoint endpoint, {bool openEchoPath = false}) {
     final nativeFamily = _nativeFamily(endpoint);
     final registry =
         KnownProfileRegistry.match(endpoint.identityHints) ??
@@ -137,9 +141,12 @@ final class AcousticClassifier {
         : ProfileConfidence.fallback;
     return AcousticProfile(
       family: family,
-      baselineStep: BaselinePolicy.stepFor(
-        family: family,
-        hardwareNoiseProcessing: hardwareNoiseProcessing,
+      baselineStep: math.max(
+        BaselinePolicy.stepFor(
+          family: family,
+          hardwareNoiseProcessing: hardwareNoiseProcessing,
+        ),
+        openEchoPath ? BaselinePolicy.openEchoStep : 0,
       ),
       hardwareNoiseProcessing: hardwareNoiseProcessing,
       confidence: confidence,
@@ -186,6 +193,10 @@ abstract final class BaselinePolicy {
   static const double _stepOneRms = 0.012;
   static const double _stepRatio = 1.28;
   static const double _scaleRatio = 1.25;
+
+  /// Baseline step for a microphone on an open Echo path. Matches the
+  /// speakerphone step: open mic and open speakers.
+  static const int openEchoStep = 6;
 
   /// Seed Baseline step from family, lowered when hardware already
   /// suppresses capture noise.
