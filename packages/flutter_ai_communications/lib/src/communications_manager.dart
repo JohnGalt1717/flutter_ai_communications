@@ -53,8 +53,7 @@ final class CommunicationsManager {
   Future<List<Endpoint>> endpoints() => _platform.enumerateEndpoints();
 
   /// Holds an observation session so the Endpoint catalog includes voice ports.
-  Future<void> beginCatalogObservation() =>
-      _platform.beginCatalogObservation();
+  Future<void> beginCatalogObservation() => _platform.beginCatalogObservation();
 
   /// Ends catalog observation. Must not tear down a live Session.
   Future<void> endCatalogObservation() => _platform.endCatalogObservation();
@@ -66,14 +65,29 @@ final class CommunicationsManager {
   /// [SessionPreference.endpoints].
   EndpointPreference get boundPreference => _boundPreference;
 
-  /// Replaces the bound Endpoint preference. Ends a live Session.
+  /// Replaces the bound Endpoint preference. Does not stop a Session.
+  ///
+  /// A live Session that follows the bound preference (it was started without
+  /// [SessionPreference.endpoints]) keeps capturing and playing, and its route
+  /// switches at once to the best available Endpoint in the new order. A
+  /// user's Explicit pick on that Session still wins. A Session started with
+  /// its own [SessionPreference.endpoints] keeps that order. The next start
+  /// resolves the new order either way.
+  ///
+  /// A paused Session takes the new order when it resumes. An order with no
+  /// Endpoint present leaves the Session on its current route and reports
+  /// [SessionStatusCode.noUsablePair], as a catalog change does. A failed
+  /// route change is logged as a warning and does not fail the bind.
   Future<void> bindPreference(EndpointPreference preference) async {
     _boundPreference = preference;
     _log(PipelineLog.preferenceBound, {
       'count': preference.entries.length,
       'empty': preference.isEmpty,
     });
-    await _session?.stop();
+    final live = _session;
+    if (live != null && live.preference.endpoints.isEmpty) {
+      await live._followBoundPreference(preference);
+    }
   }
 
   /// Requests permission, then starts at most one Session.

@@ -32,7 +32,7 @@ and the permutation matrix.
 | Use current (Explicit both) blocks Brio return | yes (override flags) | yes | `pref-use-current` | no | **yes — desktop** |
 | Unusable combo walks next capture then next row | yes | preference walk downward | n/a | OS mismatch existing | no |
 | New Session ignores prior Explicit | n/a | yes | Leave + Enter lobby | native-orchestration_test | no |
-| bindPreference ends Session | n/a | yes | `pref-apply` | no | no |
+| bindPreference re-resolves the live Session without stopping it | n/a | yes | `pref-apply` | no | no |
 | Catalog grouping complete vs unpaired | `EndpointCatalogGroups` | n/a | editor rows | n/a | n/a |
 
 Catalog updates are OS device notifications on every head (iOS route
@@ -90,7 +90,7 @@ Keys on `example/lib/main.dart` and `preference_editor.dart`:
 | `pref-capture-<renderId>-<captureId>` | Toggle that capture on that render row |
 | `pref-row-enable-<renderId>` | Enable/disable the row |
 | `pref-row-up-<renderId>` / `pref-row-down-<renderId>` | Reorder draft |
-| `pref-apply` | `bindPreference` (ends a live Session) |
+| `pref-apply` | `bindPreference` (re-resolves a live Session; does not stop it) |
 | `pref-reset` | Empty draft (platform default) |
 | `pref-use-current` | Explicit both current ids |
 | `pref-bound-count` | Draft row count |
@@ -108,6 +108,18 @@ Keys on `example/lib/main.dart` and `preference_editor.dart`:
 4. Tap `pref-apply`. Status `preference-bound`.
 5. `lobby-enter`. Assert `desired-render` is USB, `desired-capture` is Brio,
    `preference-controlled` is `true`.
+
+### Apply on a live Session
+
+1. In the lobby (or a meeting), change the draft so a different render row
+   wins (`pref-row-enable-<renderId>` on the active row, or `pref-row-up-<id>`
+   for a connected headset). Tap `pref-apply`. Status `preference-bound`.
+2. The same Session keeps running: `desired-render` follows the new order,
+   `preference-controlled` stays `true`, and the Capture stream keeps
+   emitting. The widget test proves the disabled-row case on the fake; a
+   newly connected headset needs a device run.
+3. After an Explicit pick (`endpoint-<id>`), `pref-apply` does not move the
+   route: `preference-controlled` stays `false` (widget test).
 
 ### Unplug fallback (desktop, human)
 

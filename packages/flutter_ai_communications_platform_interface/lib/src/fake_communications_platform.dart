@@ -220,6 +220,9 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   /// How many times [selectEndpoints] ran.
   int selectEndpointsCalls = 0;
 
+  /// Optional error thrown from [selectEndpoints].
+  Object? selectEndpointsError;
+
   /// How many times [beginCatalogObservation] ran.
   int beginCatalogObservationCalls = 0;
 
@@ -429,6 +432,10 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   @override
   Future<void> selectEndpoints({String? captureId, String? renderId}) async {
     selectEndpointsCalls++;
+    final error = selectEndpointsError;
+    if (error != null) {
+      throw error;
+    }
     if (captureId != null) {
       selectedCaptureId = captureId;
     }
