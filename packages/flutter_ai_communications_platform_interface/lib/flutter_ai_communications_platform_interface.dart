@@ -2,6 +2,7 @@
 library;
 
 export 'src/camera_permission.dart';
+export 'src/endpoint_catalog_replay.dart';
 export 'src/fake_communications_platform.dart';
 export 'src/flutter_ai_communications_platform.dart';
 export 'src/isolation.dart';

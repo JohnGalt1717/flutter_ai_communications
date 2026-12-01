@@ -98,7 +98,17 @@ final class FlutterAiCommunicationsMacos
     if (channel != null) {
       return channel.endpointCatalog;
     }
-    return _catalog.stream;
+    return replayEndpointCatalog(_catalog.stream, enumerateEndpoints);
+  }
+
+  @override
+  Future<void> beginCatalogObservation() async {
+    await _channel?.beginCatalogObservation();
+  }
+
+  @override
+  Future<void> endCatalogObservation() async {
+    await _channel?.endCatalogObservation();
   }
 
   @override

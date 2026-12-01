@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_ai_communications_macos/flutter_ai_communications_macos.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_ai_communications_macos/src/macos_voice_processing_polic
 import 'package:flutter_ai_communications_macos/src/route_class.dart';
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
+import 'package:flutter_ai_communications_test_support/flutter_ai_communications_test_support.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -337,14 +339,43 @@ void main() {
     expect(adapter.lastObservedRoute.captureId, isNot('usb-in'));
     expect(adapter.lastObservedRoute.renderId, isNot('usb-out'));
   });
+
+  endpointCatalogContract(
+    'FlutterAiCommunicationsMacos injected backend',
+    (initial) => _MacosBackendHarness(initial).started(),
+    knownFailing: {
+      EndpointCatalogCase.routeChanged: KnownFailing(
+        '#135',
+        failsAt: 'osRouteChanges delivers the route change',
+      ),
+    },
+    notApplicable: {
+      EndpointCatalogCase.observationForwarded:
+          'the injected backend has no begin/end observation; the channel path below covers it',
+    },
+  );
+
+  endpointCatalogContract('FlutterAiCommunicationsMacos over the channels', (
+    initial,
+  ) async {
+    late FlutterAiCommunicationsMacos adapter;
+    return MethodChannelEndpointCatalogHarness(
+      initial,
+      create: () => adapter = FlutterAiCommunicationsMacos(),
+      disposePlatform: () => adapter.stopNative(),
+    );
+  });
 }
 
 final class _RecordingBackend with DeviceWatchSupport implements AudioBackend {
   PairingSnapshot bound = const PairingSnapshot();
   var failBind = false;
+  final deviceEvents = StreamController<void>.broadcast();
 
   @override
-  List<Endpoint> enumerate() => const [
+  Stream<void> get deviceChanges => deviceEvents.stream;
+
+  List<Endpoint> catalog = const [
     Endpoint(
       id: 'usb-in',
       name: 'USB Audio',
@@ -374,6 +405,17 @@ final class _RecordingBackend with DeviceWatchSupport implements AudioBackend {
       pairId: macosBuiltInPairId,
     ),
   ];
+
+  Object? enumerateError;
+
+  @override
+  List<Endpoint> enumerate() {
+    final error = enumerateError;
+    if (error != null) {
+      throw error;
+    }
+    return catalog;
+  }
 
   @override
   MicrophonePermission probePermission() => MicrophonePermission.granted;
@@ -430,4 +472,52 @@ final class _RecordingBackend with DeviceWatchSupport implements AudioBackend {
 
   @override
   void dispose() {}
+}
+
+/// Drives the macOS (injected backend) adapter through its backend double's device events, with
+/// the graph started first as a live Session has it.
+final class _MacosBackendHarness extends EndpointCatalogHarness {
+  _MacosBackendHarness(List<Endpoint> initial)
+    : this._(initial, _RecordingBackend()..catalog = List.of(initial));
+
+  _MacosBackendHarness._(super.initial, this.backend)
+    : platform = FlutterAiCommunicationsMacos(backend: backend);
+
+  final _RecordingBackend backend;
+
+  @override
+  final FlutterAiCommunicationsMacos platform;
+
+  Future<_MacosBackendHarness> started() async {
+    await platform.startNative(captureId: 'usb-in', renderId: 'usb-out');
+    return this;
+  }
+
+  @override
+  Future<void> change(List<Endpoint> next) async {
+    catalog = List.of(next);
+    backend.enumerateError = null;
+    backend.catalog = List.of(next);
+    backend.deviceEvents.add(null);
+  }
+
+  @override
+  Future<void> changeRoute({String? captureId, String? renderId}) async {
+    backend.bound = PairingSnapshot(captureId: captureId, renderId: renderId);
+    backend.deviceEvents.add(null);
+  }
+
+  @override
+  List<String> get observationCalls => const [];
+
+  @override
+  Future<void> breakEnumerate() async {
+    backend.enumerateError = StateError('enumerate failed');
+  }
+
+  @override
+  Future<void> dispose() async {
+    await platform.stopNative();
+    await backend.deviceEvents.close();
+  }
 }

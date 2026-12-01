@@ -43,6 +43,7 @@ packages/flutter_ai_communications_macos/
 packages/flutter_ai_communications_windows/
 packages/flutter_ai_communications_linux/
 packages/flutter_ai_communications_webrtc/             # Transport plugin: Send tracks, host owns PeerConnection
+packages/flutter_ai_communications_test_support/       # unpublished: endpointCatalog contract suite, used from dev_dependencies
 example/                                               # AI-voice agent harness (flutter-skill + agent_lens)
 ```
 

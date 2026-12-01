@@ -118,7 +118,8 @@ final class LoopbackCommunicationsPlatform
   Future<void> endCatalogObservation() => inner.endCatalogObservation();
 
   @override
-  Stream<List<Endpoint>> get endpointCatalog => _catalog.stream;
+  Stream<List<Endpoint>> get endpointCatalog =>
+      replayEndpointCatalog(_catalog.stream, enumerateEndpoints);
 
   @override
   Future<MicrophonePermission> requestMicrophonePermission() async {

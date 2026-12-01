@@ -257,6 +257,24 @@ void main() {
       expect(profile.provenance, ProfileProvenance.nativeCapabilities);
     });
 
+    test('a capability change on the bound capture re-classifies', () async {
+      final session = await ready();
+      expect(
+        session.diagnostics.acousticProfile!.provenance,
+        isNot(ProfileProvenance.nativeCapabilities),
+      );
+
+      platform.publishCapabilitiesChanged(
+        'airpods-in',
+        const EndpointCapabilities(aec: true, ns: true),
+      );
+      await settle();
+
+      final profile = session.diagnostics.acousticProfile!;
+      expect(profile.family, AcousticFamily.communicationsHeadset);
+      expect(profile.provenance, ProfileProvenance.nativeCapabilities);
+    });
+
     test('a mic without VoiceProcessingIO stays unverified', () async {
       platform.nativeEchoPath = EchoPath.open;
       platform.catalogAfterStart = airPods(processing: false);
