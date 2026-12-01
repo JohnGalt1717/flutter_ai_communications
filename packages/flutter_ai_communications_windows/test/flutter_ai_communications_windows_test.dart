@@ -560,7 +560,9 @@ final class _FixedBluetoothSource implements BluetoothIdentitySource {
   Future<void> prepare() async {}
 }
 
-final class _BluetoothBackend with DeviceWatchSupport implements WasapiBackend {
+final class _BluetoothBackend
+    with DeviceWatchSupport
+    implements WasapiBackend {
   final _RecordingBackend _inner = _RecordingBackend();
 
   @override
@@ -630,7 +632,9 @@ final class _BluetoothBackend with DeviceWatchSupport implements WasapiBackend {
   void dispose() => _inner.dispose();
 }
 
-final class _RecordingBackend with DeviceWatchSupport implements WasapiBackend {
+final class _RecordingBackend
+    with DeviceWatchSupport
+    implements WasapiBackend {
   PairingSnapshot bound = const PairingSnapshot();
   var failBind = false;
   var probeCalls = 0;

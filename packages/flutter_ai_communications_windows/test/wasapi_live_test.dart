@@ -28,6 +28,7 @@ void main() {
         );
       }
     });
+
     test('catalog starts and emits non-zero capture', () async {
       final previousHierarchical = hierarchicalLoggingEnabled;
       final previousLevel = Logger.root.level;
