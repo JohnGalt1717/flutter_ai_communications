@@ -5,10 +5,14 @@ federated packages.
 
 ## How it talks to the OS
 
-Dart FFI against the PulseAudio compatibility libraries:
-
-- `libpulse.so.0` — catalog (sources / sinks) and device metadata
-- `libpulse-simple.so.0` — capture and playback of PCM16 LE mono 24 kHz
+Dart FFI against the PulseAudio compatibility library `libpulse.so.0`:
+the catalog (sources / sinks) and device metadata, and capture and playback
+of PCM16 LE mono 24 kHz on `pa_stream`s. Each graph (capture plus render,
+and loopback) is one Pulse client on a threaded mainloop with
+`NativeCallable.listener` callbacks: capture is read when Pulse says data is
+ready, playback is written when Pulse has room, and `stop()` closes the
+client, so the daemon drops its streams at once. A capture or render id
+that is not in the catalog fails `start()`.
 
 Native Format is always PCM16 LE mono 24 kHz (ADR-0008). Requested
 16 kHz does not change the graph. `noiseCancelling` runs Speex AEC/NS/AGC

@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:ffi';
-import 'dart:isolate';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:logging/logging.dart';
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 
@@ -16,27 +18,29 @@ import 'route_class.dart';
 const _sampleRate = 24000;
 const _silenceBytes = 480;
 const _frameBytes = 480;
+const _playbackAheadBytes = _frameBytes * 10;
+
+final _log = Logger('PulseAudioBackend');
 
 /// Pulse / PipeWire-Pulse capture and render.
 final class PulseAudioBackend implements AudioBackend {
-  /// Opens `libpulse` and `libpulse-simple`.
+  /// Opens `libpulse`.
   ///
   /// [server] overrides `PULSE_SERVER` for the device watch (`unix:/path`).
   PulseAudioBackend({this._server})
-    : _simple = PulseSimple(DynamicLibrary.open('libpulse-simple.so.0')),
-      _async = PulseAsync(DynamicLibrary.open('libpulse.so.0'));
+    : _async = PulseAsync(DynamicLibrary.open('libpulse.so.0'));
 
   final String? _server;
-  final PulseSimple _simple;
   final PulseAsync _async;
 
-  Pointer<PaSimple> _render = nullptr;
-  Isolate? _captureIsolate;
-  ReceivePort? _capturePort;
-  SendPort? _captureControl;
+  /// The capture and render streams of the running graph.
+  _PulseClient? _graph;
+
+  /// What [_graph] was opened for; a start or select for the same is a no-op.
+  ({String? capture, String? render, bool aec})? _graphKey;
+  SpeexAec? _aec;
   var _running = false;
   var _paused = false;
-  var _captureGeneration = 0;
   String? _captureId;
   String? _renderId;
   Pointer<PaThreadedMainloop> _watchLoop = nullptr;
@@ -55,11 +59,7 @@ final class PulseAudioBackend implements AudioBackend {
   var _serverEventPending = false;
   var _deviceWatching = false;
   var _deviceWatchGeneration = 0;
-  Isolate? _loopbackIsolate;
-  ReceivePort? _loopbackPort;
-  SendPort? _loopbackControl;
-  var _loopbackGeneration = 0;
-  var _loopbackRunning = false;
+  _PulseClient? _loopbackClient;
   var _loopbackWanted = false;
   var _noiseCancelling = true;
   NativeFormatReport _nativeFormats = const NativeFormatReport();
@@ -92,42 +92,22 @@ final class PulseAudioBackend implements AudioBackend {
   bool _restartLoopback() {
     _teardownLoopback();
     final device = _monitorSourceForRender();
-    if (device == null || device.isEmpty) {
+    if (device == null) {
       return false;
     }
-    final spec = calloc<PaSampleSpec>();
-    try {
-      spec.ref
-        ..format = paSampleS16le
-        ..rate = _sampleRate
-        ..channels = 1;
-      final probe = _simple.open(
-        direction: paStreamRecord,
-        device: device,
-        spec: spec,
-        streamName: 'loopback',
-      );
-      if (probe == nullptr) {
-        return false;
-      }
-      _simple.freeStream(probe);
-    } finally {
-      calloc.free(spec);
-    }
-    _startLoopbackIsolate(device);
-    return true;
+    _loopbackClient = _PulseClient.open(
+      _async,
+      record: true,
+      recordDevice: device,
+      recordName: 'loopback',
+      onFrame: _loopbackOut.add,
+    );
+    return _loopbackClient != null;
   }
 
   void _teardownLoopback() {
-    _loopbackGeneration++;
-    _loopbackRunning = false;
-    final isolate = _loopbackIsolate;
-    final port = _loopbackPort;
-    final control = _loopbackControl;
-    _loopbackIsolate = null;
-    _loopbackPort = null;
-    _loopbackControl = null;
-    _releaseCaptureIsolate(isolate: isolate, port: port, control: control);
+    _loopbackClient?.close();
+    _loopbackClient = null;
   }
 
   @override
@@ -167,32 +147,19 @@ final class PulseAudioBackend implements AudioBackend {
   @override
   void pause() {
     _paused = true;
-    _captureControl?.send(const _PauseCommand());
   }
 
   @override
   void resume() {
     _paused = false;
-    _captureControl?.send(const _ResumeCommand());
   }
 
   @override
   void play(Uint8List bytes) {
-    if (!_running || _paused || _render == nullptr || bytes.isEmpty) {
+    if (!_running || _paused || bytes.isEmpty) {
       return;
     }
-    final error = calloc<Int32>();
-    final data = calloc<Uint8>(bytes.length);
-    try {
-      data.asTypedList(bytes.length).setAll(0, bytes);
-      _simple.write(_render, data.cast(), bytes.length, error);
-    } finally {
-      calloc.free(data);
-      calloc.free(error);
-    }
-    if (_noiseCancelling) {
-      _captureControl?.send(_PlaybackCommand(Uint8List.fromList(bytes)));
-    }
+    _graph?.play(bytes);
   }
 
   @override
@@ -222,16 +189,8 @@ final class PulseAudioBackend implements AudioBackend {
 
   @override
   void flush() {
-    _captureControl?.send(const _FlushCommand());
-    if (_render == nullptr) {
-      return;
-    }
-    final error = calloc<Int32>();
-    try {
-      _simple.flush(_render, error);
-    } finally {
-      calloc.free(error);
-    }
+    _aec?.flush();
+    _graph?.flush();
   }
 
   @override
@@ -528,178 +487,78 @@ final class PulseAudioBackend implements AudioBackend {
       _presentId(_renderId) != null || _presentId(_captureId) == null;
 
   bool _startGraph() {
+    final capture = _wantCapture ? _presentId(_captureId) : null;
+    final render = _wantRender ? _presentId(_renderId) : null;
+    final key = (capture: capture, render: render, aec: _noiseCancelling);
+    final live = _graph;
+    // The convergence select repeats the ids start opened: keep that stream.
+    if (_running && live != null && key == _graphKey && live.healthy) {
+      return true;
+    }
     if (_wantCapture) {
       _emitSilence();
     }
     _stopGraph();
-    final spec = calloc<PaSampleSpec>();
-    try {
-      spec.ref
-        ..format = paSampleS16le
-        ..rate = _sampleRate
-        ..channels = 1;
-      if (_wantRender) {
-        final render = _simple.open(
-          direction: paStreamPlayback,
-          device: _renderId,
-          spec: spec,
-        );
-        if (render == nullptr) {
-          return false;
-        }
-        _render = render;
+    // A stream to a missing device fails later on the Pulse thread; start
+    // answers now, as `pa_simple_new` did, from the catalog.
+    if (capture != null || render != null) {
+      final catalog = _enumerateSync();
+      bool present(String? id, {required bool isCapture}) =>
+          id == null ||
+          catalog.any((e) => e.id == id && e.isCapture == isCapture);
+      if (!present(capture, isCapture: true) ||
+          !present(render, isCapture: false)) {
+        return false;
       }
-      _running = true;
-      if (_wantCapture) {
-        _startCaptureIsolate();
-      }
-      _nativeFormats = NativeFormatReport(
-        capture: _wantCapture ? AudioFormat.pcm16le24k : null,
-        playback: _wantRender ? AudioFormat.pcm16le24k : null,
-      );
-      return true;
-    } finally {
-      calloc.free(spec);
     }
+    final aec = _wantCapture && _noiseCancelling ? SpeexAec.tryStart() : null;
+    final graph = _PulseClient.open(
+      _async,
+      record: _wantCapture,
+      recordDevice: capture,
+      playback: _wantRender,
+      playbackDevice: render,
+      onFrame: _onCaptureFrame,
+      onWritten: (bytes) => _aec?.playback(bytes),
+    );
+    if (graph == null) {
+      aec?.dispose();
+      return false;
+    }
+    _graph = graph;
+    _graphKey = key;
+    _aec = aec;
+    _running = true;
+    _nativeFormats = NativeFormatReport(
+      capture: _wantCapture ? AudioFormat.pcm16le24k : null,
+      playback: _wantRender ? AudioFormat.pcm16le24k : null,
+    );
+    return true;
+  }
+
+  void _onCaptureFrame(Uint8List frame) {
+    if (!_running || _paused) {
+      return;
+    }
+    final aec = _aec;
+    _captureOut.add(aec == null ? frame : aec.process(frame));
   }
 
   void _stopGraph() {
-    _captureGeneration++;
     _running = false;
     _nativeFormats = const NativeFormatReport();
-    final isolate = _captureIsolate;
-    final port = _capturePort;
-    final control = _captureControl;
-    _captureIsolate = null;
-    _capturePort = null;
-    _captureControl = null;
-    _releaseCaptureIsolate(isolate: isolate, port: port, control: control);
-    if (_render != nullptr) {
-      _simple.freeStream(_render);
-      _render = nullptr;
-    }
+    _graph?.close();
+    _graph = null;
+    _graphKey = null;
+    _aec?.dispose();
+    _aec = null;
   }
 
-  void _releaseCaptureIsolate({
-    Isolate? isolate,
-    ReceivePort? port,
-    SendPort? control,
-  }) {
-    control?.send(const _StopCommand());
-    if (isolate == null) {
-      port?.close();
-      return;
-    }
-    Future<void>.delayed(const Duration(milliseconds: 300), () {
-      isolate.kill(priority: Isolate.immediate);
-      try {
-        port?.close();
-      } on Object {
-        // Closed on _StoppedAck.
-      }
-    });
-  }
-
-  void _startCaptureIsolate() {
-    final generation = ++_captureGeneration;
-    final port = ReceivePort();
-    _capturePort = port;
-    port.listen((message) {
-      if (message is _StoppedAck) {
-        try {
-          port.close();
-        } on Object {
-          // Already closed by the bounded shutdown.
-        }
-        return;
-      }
-      if (generation != _captureGeneration) {
-        return;
-      }
-      if (message is SendPort) {
-        _captureControl = message;
-        if (_paused) {
-          message.send(const _PauseCommand());
-        }
-        return;
-      }
-      if (message is Uint8List && _running && !_paused) {
-        _captureOut.add(message);
-      }
-    });
-    Isolate.spawn(
-      _captureMain,
-      _CaptureStart(
-        sendPort: port.sendPort,
-        device: _captureId,
-        aec: _noiseCancelling,
-      ),
-    ).then((isolate) {
-      if (generation != _captureGeneration || !_running) {
-        isolate.kill(priority: Isolate.immediate);
-        return;
-      }
-      _captureIsolate = isolate;
-    });
-  }
-
-  void _startLoopbackIsolate(String device) {
-    final generation = ++_loopbackGeneration;
-    _loopbackRunning = true;
-    final port = ReceivePort();
-    _loopbackPort = port;
-    port.listen((message) {
-      if (message is _StoppedAck) {
-        try {
-          port.close();
-        } on Object {
-          // Already closed by the bounded shutdown.
-        }
-        return;
-      }
-      if (generation != _loopbackGeneration) {
-        return;
-      }
-      if (message is SendPort) {
-        _loopbackControl = message;
-        return;
-      }
-      if (message is Uint8List && _loopbackRunning) {
-        _loopbackOut.add(message);
-      }
-    });
-    Isolate.spawn(
-      _captureMain,
-      _CaptureStart(
-        sendPort: port.sendPort,
-        device: device,
-        streamName: 'loopback',
-      ),
-    ).then((isolate) {
-      if (generation != _loopbackGeneration || !_loopbackRunning) {
-        isolate.kill(priority: Isolate.immediate);
-        return;
-      }
-      _loopbackIsolate = isolate;
-    });
-  }
-
+  /// The monitor source of the render sink, or null when that sink is gone.
   String? _monitorSourceForRender() {
     final monitors = _sinkMonitors();
     final want = _presentId(_renderId) ?? _defaultSinkName();
-    if (want != null) {
-      final named = monitors[want];
-      if (named != null && named.isNotEmpty) {
-        return named;
-      }
-      return '$want.monitor';
-    }
-    for (final name in monitors.values) {
-      if (name.isNotEmpty) {
-        return name;
-      }
-    }
-    return null;
+    return want == null ? monitors.values.firstOrNull : monitors[want];
   }
 
   void _emitSilence() {
@@ -1085,114 +944,419 @@ final class PulseAudioBackend implements AudioBackend {
   }
 }
 
-final class _CaptureStart {
-  const _CaptureStart({
-    required this.sendPort,
-    this.device,
-    this.streamName,
-    this.aec = false,
+/// One Pulse client: a threaded mainloop, its context, and the record and
+/// playback streams on that context. [close] ends the client connection, so
+/// the daemon drops its streams at once, whatever state the source is in.
+///
+/// Thread model: libpulse runs the mainloop on its own thread and calls every
+/// callback there with the mainloop lock held. Each callback is a
+/// `NativeCallable.listener`, which only posts to this isolate; the handler
+/// runs later on the isolate thread. A handler re-reads Pulse state under the
+/// lock and does nothing once the client is closed, so a stale post is
+/// harmless.
+///
+/// Lock rules: every libpulse call from this isolate holds the mainloop lock,
+/// and this isolate never waits for the Pulse thread while holding it, so the
+/// two threads cannot deadlock. `pa_threaded_mainloop_stop` joins the thread
+/// and is called without the lock. The callables are closed after the thread
+/// is joined and the streams and context are released, so Pulse never calls
+/// a closed callable.
+final class _PulseClient {
+  _PulseClient._(
+    this._pulse,
+    this._loop,
+    this._context, {
+    required this._record,
+    required this._recordDevice,
+    required this._recordName,
+    required this._playback,
+    required this._playbackDevice,
+    required this._onFrame,
+    required this._onWritten,
   });
 
-  final SendPort sendPort;
-  final String? device;
-  final String? streamName;
-  final bool aec;
-}
-
-sealed class _CaptureCommand {
-  const _CaptureCommand();
-}
-
-final class _StopCommand extends _CaptureCommand {
-  const _StopCommand();
-}
-
-final class _StoppedAck {
-  const _StoppedAck();
-}
-
-final class _PauseCommand extends _CaptureCommand {
-  const _PauseCommand();
-}
-
-final class _ResumeCommand extends _CaptureCommand {
-  const _ResumeCommand();
-}
-
-final class _PlaybackCommand extends _CaptureCommand {
-  const _PlaybackCommand(this.bytes);
-
-  final Uint8List bytes;
-}
-
-final class _FlushCommand extends _CaptureCommand {
-  const _FlushCommand();
-}
-
-Future<void> _captureMain(_CaptureStart start) async {
-  final control = ReceivePort();
-  start.sendPort.send(control.sendPort);
-  final simple = PulseSimple(DynamicLibrary.open('libpulse-simple.so.0'));
-  final spec = calloc<PaSampleSpec>();
-  spec.ref
-    ..format = paSampleS16le
-    ..rate = _sampleRate
-    ..channels = 1;
-  final stream = simple.open(
-    direction: paStreamRecord,
-    device: start.device,
-    spec: spec,
-    streamName: start.streamName,
-  );
-  calloc.free(spec);
-  if (stream == nullptr) {
-    control.close();
-    start.sendPort.send(const _StoppedAck());
-    return;
+  /// Opens the client and starts its connection, or null when libpulse
+  /// refuses at once. The streams are connected when the context is ready.
+  static _PulseClient? open(
+    PulseAsync pulse, {
+    bool record = false,
+    String? recordDevice,
+    String recordName = 'capture',
+    bool playback = false,
+    String? playbackDevice,
+    required void Function(Uint8List frame) onFrame,
+    void Function(Uint8List bytes)? onWritten,
+  }) {
+    final loop = pulse.threadedMainloopNew();
+    if (loop == nullptr) {
+      return null;
+    }
+    final name = 'flutter_ai_communications'.toNativeUtf8();
+    final context = pulse.contextNew(
+      pulse.threadedMainloopGetApi(loop),
+      name.cast(),
+    );
+    malloc.free(name);
+    if (context == nullptr) {
+      pulse.threadedMainloopFree(loop);
+      return null;
+    }
+    final client = _PulseClient._(
+      pulse,
+      loop,
+      context,
+      record: record,
+      recordDevice: recordDevice,
+      recordName: recordName,
+      playback: playback,
+      playbackDevice: playbackDevice,
+      onFrame: onFrame,
+      onWritten: onWritten,
+    );
+    pulse.contextSetStateCallback(
+      context,
+      client._contextState.nativeFunction,
+      nullptr,
+    );
+    pulse.threadedMainloopLock(loop);
+    final connected = pulse.contextConnect(context, nullptr, 0, nullptr);
+    final started = connected < 0 ? -1 : pulse.threadedMainloopStart(loop);
+    pulse.threadedMainloopUnlock(loop);
+    if (started < 0) {
+      _log.warning(
+        'pulse.client result=connectFailed '
+        'error=${pulse.strerror(pulse.contextErrno(context))}',
+      );
+      client.close();
+      return null;
+    }
+    return client;
   }
-  final aec = start.aec ? SpeexAec.tryStart() : null;
-  var running = true;
-  var paused = false;
-  control.listen((message) {
-    switch (message) {
-      case _StopCommand():
-        running = false;
-      case _PauseCommand():
-        paused = true;
-      case _ResumeCommand():
-        paused = false;
-      case _PlaybackCommand(:final bytes):
-        aec?.playback(bytes);
-      case _FlushCommand():
-        aec?.flush();
+
+  final PulseAsync _pulse;
+  final Pointer<PaThreadedMainloop> _loop;
+  final Pointer<PaContext> _context;
+  final bool _record;
+  final String? _recordDevice;
+  final String _recordName;
+  final bool _playback;
+  final String? _playbackDevice;
+  final void Function(Uint8List frame) _onFrame;
+  final void Function(Uint8List bytes)? _onWritten;
+
+  late final _contextState =
+      NativeCallable<Void Function(Pointer<PaContext>, Pointer<Void>)>.listener(
+        (Pointer<PaContext> _, Pointer<Void> _) => _onContextState(),
+      );
+  late final _streamState = NativeCallable<PaStreamNotify>.listener(
+    (Pointer<PaStream> stream, Pointer<Void> _) => _onStreamState(stream),
+  );
+  late final _readable = NativeCallable<PaStreamRequest>.listener(
+    (Pointer<PaStream> _, int _, Pointer<Void> _) => _onReadable(),
+  );
+  late final _writable = NativeCallable<PaStreamRequest>.listener(
+    (Pointer<PaStream> _, int _, Pointer<Void> _) => _onWritable(),
+  );
+
+  Pointer<PaStream> _recordStream = nullptr;
+  Pointer<PaStream> _playbackStream = nullptr;
+  var _streamsOpened = false;
+  var _closed = false;
+
+  /// Captured bytes short of a whole frame.
+  final _captured = BytesBuilder(copy: false);
+
+  /// Playback not yet taken by the daemon; the head is consumed from
+  /// [_pendingOffset].
+  final _pending = Queue<Uint8List>();
+  var _pendingOffset = 0;
+
+  final _peekData = calloc<Pointer<Void>>();
+  final _peekSize = calloc<Size>();
+  static const _writeChunk = 16384;
+  final _writeBuffer = calloc<Uint8>(_writeChunk);
+
+  /// False once the context or one of its streams has failed.
+  bool get healthy {
+    if (_closed ||
+        _streamsOpened &&
+            (_record && _recordStream == nullptr ||
+                _playback && _playbackStream == nullptr)) {
+      return false;
     }
-  });
-  final error = calloc<Int32>();
-  final buffer = calloc<Uint8>(_frameBytes);
-  try {
-    while (running) {
-      await Future<void>.delayed(Duration.zero);
-      if (!running) {
+    _pulse.threadedMainloopLock(_loop);
+    final context = _pulse.contextGetState(_context);
+    bool failed(Pointer<PaStream> stream) {
+      if (stream == nullptr) {
+        return false;
+      }
+      final state = _pulse.streamGetState(stream);
+      return state == paStreamFailed || state == paStreamTerminated;
+    }
+
+    final ok =
+        context != paContextFailed &&
+        context != paContextTerminated &&
+        !failed(_recordStream) &&
+        !failed(_playbackStream);
+    _pulse.threadedMainloopUnlock(_loop);
+    return ok;
+  }
+
+  /// Queues [bytes] for playback and writes what the daemon accepts now; the
+  /// write callback takes the rest as room opens.
+  void play(Uint8List bytes) {
+    if (_closed || !_playback) {
+      return;
+    }
+    _pending.add(Uint8List.fromList(bytes));
+    _onWritable();
+  }
+
+  /// Drops queued playback here and on the daemon.
+  void flush() {
+    if (_closed) {
+      return;
+    }
+    _pending.clear();
+    _pendingOffset = 0;
+    if (_playbackStream == nullptr) {
+      return;
+    }
+    _pulse.threadedMainloopLock(_loop);
+    final op = _pulse.streamFlush(_playbackStream, nullptr, nullptr);
+    if (op != nullptr) {
+      _pulse.operationUnref(op);
+    }
+    _pulse.threadedMainloopUnlock(_loop);
+  }
+
+  /// Ends the client. The daemon drops its streams when the connection
+  /// closes; nothing of this client runs after this returns.
+  void close() {
+    if (_closed) {
+      return;
+    }
+    _closed = true;
+    _pulse.threadedMainloopLock(_loop);
+    _pulse.contextDisconnect(_context);
+    _pulse.threadedMainloopUnlock(_loop);
+    _pulse.threadedMainloopStop(_loop);
+    if (_recordStream != nullptr) {
+      _pulse.streamUnref(_recordStream);
+    }
+    if (_playbackStream != nullptr) {
+      _pulse.streamUnref(_playbackStream);
+    }
+    _recordStream = nullptr;
+    _playbackStream = nullptr;
+    _pulse.contextUnref(_context);
+    _pulse.threadedMainloopFree(_loop);
+    _contextState.close();
+    _streamState.close();
+    _readable.close();
+    _writable.close();
+    calloc.free(_peekData);
+    calloc.free(_peekSize);
+    calloc.free(_writeBuffer);
+    _pending.clear();
+  }
+
+  void _onContextState() {
+    if (_closed) {
+      return;
+    }
+    _pulse.threadedMainloopLock(_loop);
+    final state = _pulse.contextGetState(_context);
+    if (state == paContextReady && !_streamsOpened) {
+      _streamsOpened = true;
+      if (_record) {
+        _recordStream = _openStream(record: true);
+      }
+      if (_playback) {
+        _playbackStream = _openStream(record: false);
+      }
+    }
+    final error = _pulse.contextErrno(_context);
+    _pulse.threadedMainloopUnlock(_loop);
+    if (state == paContextFailed || state == paContextTerminated) {
+      _log.warning(
+        'pulse.client result=contextFailed error=${_pulse.strerror(error)}',
+      );
+    }
+  }
+
+  /// Creates and connects one stream: s16le, 24 kHz, mono, Pulse converts
+  /// from the device format. The lock is held.
+  Pointer<PaStream> _openStream({required bool record}) {
+    final spec = calloc<PaSampleSpec>();
+    spec.ref
+      ..format = paSampleS16le
+      ..rate = _sampleRate
+      ..channels = 1;
+    // Capture: one frame per fragment, so a frame arrives every 10 ms.
+    // Playback: 100 ms ahead of the device; the rest waits in [_pending].
+    // Speex gets the far end when it is written here, so this bound is how
+    // far the reference leads the echo, and it must stay inside the 200 ms
+    // filter. The daemon default (2 s on PipeWire-Pulse) would not.
+    final attr = calloc<PaBufferAttr>();
+    attr.ref
+      ..maxlength = paBufferDefault
+      ..tlength = record ? paBufferDefault : _playbackAheadBytes
+      ..prebuf = paBufferDefault
+      ..minreq = paBufferDefault
+      ..fragsize = record ? _frameBytes : paBufferDefault;
+    final name = (record ? _recordName : 'render').toNativeUtf8();
+    final device = (record ? _recordDevice : _playbackDevice)?.toNativeUtf8();
+    try {
+      final stream = _pulse.streamNew(_context, name.cast(), spec, nullptr);
+      if (stream == nullptr) {
+        _log.warning(
+          'pulse.stream name=${record ? _recordName : 'render'} '
+          'result=createFailed '
+          'error=${_pulse.strerror(_pulse.contextErrno(_context))}',
+        );
+        return nullptr;
+      }
+      _pulse.streamSetStateCallback(
+        stream,
+        _streamState.nativeFunction,
+        nullptr,
+      );
+      final int connected;
+      if (record) {
+        _pulse.streamSetReadCallback(stream, _readable.nativeFunction, nullptr);
+        connected = _pulse.streamConnectRecord(
+          stream,
+          device?.cast() ?? nullptr,
+          attr,
+          paStreamAdjustLatency,
+        );
+      } else {
+        _pulse.streamSetWriteCallback(
+          stream,
+          _writable.nativeFunction,
+          nullptr,
+        );
+        connected = _pulse.streamConnectPlayback(
+          stream,
+          device?.cast() ?? nullptr,
+          attr,
+          paStreamAdjustLatency,
+          nullptr,
+          nullptr,
+        );
+      }
+      if (connected < 0) {
+        _log.warning(
+          'pulse.stream name=${record ? _recordName : 'render'} '
+          'result=connectFailed '
+          'error=${_pulse.strerror(_pulse.contextErrno(_context))}',
+        );
+        _pulse.streamUnref(stream);
+        return nullptr;
+      }
+      return stream;
+    } finally {
+      calloc.free(spec);
+      calloc.free(attr);
+      malloc.free(name);
+      if (device != null) {
+        malloc.free(device);
+      }
+    }
+  }
+
+  void _onStreamState(Pointer<PaStream> stream) {
+    if (_closed || (stream != _recordStream && stream != _playbackStream)) {
+      return;
+    }
+    _pulse.threadedMainloopLock(_loop);
+    final state = _pulse.streamGetState(stream);
+    final error = _pulse.contextErrno(_context);
+    _pulse.threadedMainloopUnlock(_loop);
+    if (state == paStreamFailed || state == paStreamTerminated) {
+      _log.warning(
+        'pulse.stream name=${stream == _recordStream ? _recordName : 'render'} '
+        'result=failed error=${_pulse.strerror(error)}',
+      );
+    }
+  }
+
+  /// Takes every fragment Pulse holds and hands on whole frames.
+  void _onReadable() {
+    if (_closed || _recordStream == nullptr) {
+      return;
+    }
+    _pulse.threadedMainloopLock(_loop);
+    while (_pulse.streamPeek(_recordStream, _peekData, _peekSize) >= 0) {
+      final size = _peekSize.value;
+      if (size == 0) {
         break;
       }
-      if (paused) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        continue;
-      }
-      final status = simple.read(stream, buffer.cast(), _frameBytes, error);
-      if (status < 0) {
+      final data = _peekData.value;
+      // A null pointer is a hole in the stream: it is silence.
+      _captured.add(
+        data == nullptr
+            ? Uint8List(size)
+            : Uint8List.fromList(data.cast<Uint8>().asTypedList(size)),
+      );
+      _pulse.streamDrop(_recordStream);
+    }
+    _pulse.threadedMainloopUnlock(_loop);
+    if (_captured.length < _frameBytes) {
+      return;
+    }
+    final bytes = _captured.takeBytes();
+    final whole = bytes.length - bytes.length % _frameBytes;
+    if (whole < bytes.length) {
+      _captured.add(Uint8List.sublistView(bytes, whole));
+    }
+    for (var at = 0; at < whole && !_closed; at += _frameBytes) {
+      _onFrame(bytes.sublist(at, at + _frameBytes));
+    }
+  }
+
+  /// Writes queued playback while the daemon has room.
+  void _onWritable() {
+    if (_closed || _playbackStream == nullptr || _pending.isEmpty) {
+      return;
+    }
+    final written = <Uint8List>[];
+    _pulse.threadedMainloopLock(_loop);
+    // -1 (not ready, or failed) is no room; the write callback comes when
+    // the daemon asks for data.
+    var room = _pulse.streamWritableSize(_playbackStream);
+    while (room > 0 && _pending.isNotEmpty) {
+      final head = _pending.first;
+      final count = min(min(room, head.length - _pendingOffset), _writeChunk);
+      _writeBuffer.asTypedList(count).setRange(0, count, head, _pendingOffset);
+      if (_pulse.streamWrite(
+            _playbackStream,
+            _writeBuffer.cast(),
+            count,
+            nullptr,
+            0,
+            paSeekRelative,
+          ) <
+          0) {
         break;
       }
-      final raw = Uint8List.fromList(buffer.asTypedList(_frameBytes));
-      start.sendPort.send(aec == null ? raw : aec.process(raw));
+      written.add(
+        Uint8List.sublistView(head, _pendingOffset, _pendingOffset + count),
+      );
+      room -= count;
+      _pendingOffset += count;
+      if (_pendingOffset == head.length) {
+        _pending.removeFirst();
+        _pendingOffset = 0;
+      }
     }
-  } finally {
-    aec?.dispose();
-    simple.freeStream(stream);
-    calloc.free(buffer);
-    calloc.free(error);
-    control.close();
-    start.sendPort.send(const _StoppedAck());
+    _pulse.threadedMainloopUnlock(_loop);
+    final onWritten = _onWritten;
+    if (onWritten != null) {
+      written.forEach(onWritten);
+    }
   }
 }
 
