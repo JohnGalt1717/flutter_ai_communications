@@ -9,16 +9,20 @@ import 'package:flutter_ai_communications_shared/flutter_ai_communications_share
 import 'package:flutter_web_plugins/flutter_web_plugins.dart';
 import 'package:web/web.dart' as web;
 
+import 'src/browser_media_devices.dart';
+import 'src/media_devices_source.dart';
+import 'src/web_catalog_platform.dart';
 import 'src/web_endpoint_policy.dart';
-import 'src/web_route_class.dart';
 
 /// Web adapter: `getUserMedia` then `enumerateDevices` + `groupId` pairing.
 ///
-/// No Isolation, no handset. Blank labels before permission are not a catalog
-/// the host should see after [startNative].
-final class FlutterAiCommunicationsWeb extends FlutterAiCommunicationsPlatform {
-  /// Creates the web adapter.
-  FlutterAiCommunicationsWeb() {
+/// No Isolation, no handset. The catalogs are [WebCatalogPlatform]'s: event
+/// driven from one `devicechange` listener, empty until the user grants
+/// microphone permission.
+final class FlutterAiCommunicationsWeb extends WebCatalogPlatform {
+  /// Creates the web adapter over [mediaDevices], or the browser's.
+  FlutterAiCommunicationsWeb({MediaDevicesSource? mediaDevices})
+    : super(mediaDevices ?? BrowserMediaDevices()) {
     // AudioContext created after CanvasKit's WebGL surface can reset the
     // GPU context and leave a blank Flutter view. Open it before first frame.
     _warmAudioContext();
@@ -47,10 +51,6 @@ final class FlutterAiCommunicationsWeb extends FlutterAiCommunicationsPlatform {
 
   final StreamController<Uint8List> _capture =
       StreamController<Uint8List>.broadcast();
-  final StreamController<List<Endpoint>> _catalog =
-      StreamController<List<Endpoint>>.broadcast();
-  final StreamController<List<CameraEndpoint>> _camerasOut =
-      StreamController<List<CameraEndpoint>>.broadcast();
   final StreamController<IsolationEvent> _isolation =
       StreamController<IsolationEvent>.broadcast();
   final StreamController<OsRouteChange> _routes =
@@ -64,10 +64,9 @@ final class FlutterAiCommunicationsWeb extends FlutterAiCommunicationsPlatform {
   Timer? _captureTimer;
   web.MediaStreamAudioSourceNode? _source;
   web.AudioBufferSourceNode? _player;
-  List<Endpoint> _endpoints = const [];
   var _paused = false;
   var _running = false;
-  var _listeningDevices = false;
+  var _holdingDeviceWatch = false;
   var _generation = 0;
   var _nextTime = 0.0;
   bool? _sinkCapability;
@@ -92,32 +91,14 @@ final class FlutterAiCommunicationsWeb extends FlutterAiCommunicationsPlatform {
   @override
   Stream<OsRouteChange> get osRouteChanges => _routes.stream;
 
-  @override
-  String get platformName => 'web';
-
   /// Browser user agent, used for capability probes.
   String get userAgent => web.window.navigator.userAgent;
-
-  @override
-  Future<List<Endpoint>> enumerateEndpoints() async =>
-      List<Endpoint>.of(_endpoints);
-
-  @override
-  Stream<List<Endpoint>> get endpointCatalog =>
-      replayEndpointCatalog(_catalog.stream, enumerateEndpoints);
-
-  @override
-  Stream<List<CameraEndpoint>> get cameraCatalog async* {
-    _listenForDeviceChanges();
-    yield await enumerateCameras();
-    yield* _camerasOut.stream;
-  }
 
   @override
   Future<MicrophonePermission> requestMicrophonePermission() async {
     final granted = await _acquireCapture(_captureId);
     if (granted == MicrophonePermission.granted) {
-      await _refreshCatalog();
+      await refreshCatalog();
     }
     return granted;
   }
@@ -133,19 +114,18 @@ final class FlutterAiCommunicationsWeb extends FlutterAiCommunicationsPlatform {
     _captureId = captureId;
     _renderId = renderId;
     _lastNativeFormats = const NativeFormatReport();
-    _listenForDeviceChanges();
     final wantCapture = _policy.wantsCapture(captureId, renderId);
     if (wantCapture) {
       final granted = await _acquireCapture(captureId);
       if (granted != MicrophonePermission.granted) {
         return NativeGraphStart.unavailable;
       }
-      await _refreshCatalog();
-      if (_endpoints.where((e) => e.isCapture).isEmpty) {
+      final catalog = await refreshCatalog();
+      if (catalog.where((e) => e.isCapture).isEmpty) {
         return NativeGraphStart.unavailable;
       }
     } else {
-      await _refreshCatalog();
+      await refreshCatalog();
     }
     _lastIsolation = const IsolationEvent(IsolationState.unavailable);
     _isolation.add(_lastIsolation);
@@ -155,12 +135,20 @@ final class FlutterAiCommunicationsWeb extends FlutterAiCommunicationsPlatform {
       _lastNativeFormats = const NativeFormatReport();
       return NativeGraphStart.failed;
     }
+    if (!_holdingDeviceWatch) {
+      _holdingDeviceWatch = true;
+      holdDeviceWatch();
+    }
     return NativeGraphStart.started;
   }
 
   @override
   Future<void> stopNative() async {
     _running = false;
+    if (_holdingDeviceWatch) {
+      _holdingDeviceWatch = false;
+      releaseDeviceWatch();
+    }
     _captureTimer?.cancel();
     _captureTimer = null;
     _analyser?.disconnect();
@@ -280,22 +268,11 @@ final class FlutterAiCommunicationsWeb extends FlutterAiCommunicationsPlatform {
     }
   }
 
-  void _listenForDeviceChanges() {
-    if (_listeningDevices) {
-      return;
+  @override
+  void onDeviceChange() {
+    if (_running) {
+      _emitObserved();
     }
-    _listeningDevices = true;
-    web.window.navigator.mediaDevices.ondevicechange = ((web.Event _) {
-      unawaited(_onDeviceChange());
-    }).toJS;
-  }
-
-  Future<void> _onDeviceChange() async {
-    await _refreshCatalog();
-    if (!_running) {
-      return;
-    }
-    _emitObserved();
   }
 
   void _stopTracks() {
@@ -306,28 +283,6 @@ final class FlutterAiCommunicationsWeb extends FlutterAiCommunicationsPlatform {
       }
     }
     _stream = null;
-  }
-
-  Future<void> _refreshCatalog() async {
-    final devices =
-        (await web.window.navigator.mediaDevices.enumerateDevices().toDart)
-            .toDart;
-    _endpoints = [
-      for (final device in devices)
-        if (device.kind == 'audioinput' || device.kind == 'audiooutput')
-          Endpoint(
-            id: device.deviceId,
-            name: device.label.isEmpty ? device.deviceId : device.label,
-            routeClass: webRouteClass(
-              name: device.label.isEmpty ? device.deviceId : device.label,
-              isCapture: device.kind == 'audioinput',
-            ),
-            isCapture: device.kind == 'audioinput',
-            pairId: device.groupId.isEmpty ? device.deviceId : device.groupId,
-          ),
-    ];
-    _catalog.add(List<Endpoint>.of(_endpoints));
-    _camerasOut.add(await enumerateCameras());
   }
 
   Future<void> _startGraph() async {
@@ -532,23 +487,6 @@ final class FlutterAiCommunicationsWeb extends FlutterAiCommunicationsPlatform {
 
   @override
   VideoFormat? get lastNativeVideoFormat => _cameraFormat;
-
-  @override
-  Future<List<CameraEndpoint>> enumerateCameras() async {
-    final devices =
-        (await web.window.navigator.mediaDevices.enumerateDevices().toDart)
-            .toDart;
-    return [
-      for (final device in devices)
-        if (device.kind == 'videoinput')
-          CameraEndpoint(
-            id: device.deviceId,
-            name: device.label.isEmpty ? 'Camera' : device.label,
-            facing: CameraFacing.unspecified,
-            modes: const [VideoFormat.defaultFormat],
-          ),
-    ];
-  }
 
   @override
   Future<CameraPermission> requestCameraPermission() async {
