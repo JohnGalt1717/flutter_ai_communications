@@ -56,6 +56,28 @@ void main() {
       expect(seen, [second]);
     });
 
+    test(
+      'an error on the changes is an error event and changes follow',
+      () async {
+        final changes = StreamController<List<Endpoint>>.broadcast();
+        addTearDown(changes.close);
+        final errors = <Object>[];
+        final seen = <List<Endpoint>>[];
+        final subscription = replayEndpointCatalog(
+          changes.stream,
+          () async => first,
+        ).listen(seen.add, onError: errors.add);
+        addTearDown(subscription.cancel);
+        await Future<void>.delayed(Duration.zero);
+        changes.addError(StateError('re-read failed'));
+        await Future<void>.delayed(Duration.zero);
+        changes.add(second);
+        await Future<void>.delayed(Duration.zero);
+        expect(errors.single, isA<StateError>());
+        expect(seen, [first, second]);
+      },
+    );
+
     test('a failed snapshot after a delivered push raises no error', () async {
       final changes = StreamController<List<Endpoint>>.broadcast();
       addTearDown(changes.close);

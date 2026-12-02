@@ -14,6 +14,9 @@ import 'package:flutter_ai_communications_shared/flutter_ai_communications_share
 ///   changes still arrive. If a push was already delivered, the push supersedes
 ///   the failed snapshot: the listener holds a current catalog and the failure
 ///   adds nothing, so no error is raised for it.
+/// - An error on [changes] (an adapter's re-read after an OS event failed) is
+///   an error event on every listener's stream, and later changes still
+///   arrive.
 /// - If [changes] closes before the snapshot completes, the snapshot is still
 ///   delivered and then the stream closes.
 Stream<List<Endpoint>> replayEndpointCatalog(
@@ -35,6 +38,11 @@ Stream<List<Endpoint>> replayEndpointCatalog(
       (catalog) {
         delivered = true;
         listener.add(catalog);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!listener.isClosed) {
+          listener.addError(error, stack);
+        }
       },
       onDone: () {
         changesDone = true;
