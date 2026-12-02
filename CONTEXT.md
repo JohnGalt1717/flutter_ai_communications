@@ -17,7 +17,7 @@ One capture or render audio device the OS exposes, with the richest metadata the
 _Avoid_: device (alone), route (alone), input, output (as the type name), camera (that is Camera Endpoint)
 
 **Endpoint catalog**:
-The current list of Endpoints the OS exposes and the one `endpointCatalog` stream that keeps it current on every platform. A new subscriber gets the current catalog first (a snapshot, not a change), then every change: an Endpoint added or removed, the OS default moved, or an Endpoint's capabilities changed. A live route move is the OS route event, not a catalog change. Pushed by the OS event, never polled (ADR-0034).
+The current list of Endpoints the OS exposes and the one `endpointCatalog` stream that keeps it current on every platform. A new subscriber gets the current catalog first (a snapshot, not a change), then every change: an Endpoint added or removed, the OS default moved, or an Endpoint's capabilities changed. A live route move is the OS route event, not a catalog change. Pushed by the OS event, never polled (ADR-0034). On web the source is the browser's `devicechange` event, which says less than an OS: the catalog is empty until the user grants microphone permission (the browser withholds device ids); `osDefault` is derived from Chromium's `default` pseudo device and is absent where the browser lists none; there is no default-change event beyond `devicechange` itself; and `deviceId` rotates per origin and can reset when site data is cleared, so a persisted id can stop matching (ADR-0034, Web).
 _Avoid_: device list, device poll, `endpoints()` seed read
 
 **Pair**:
