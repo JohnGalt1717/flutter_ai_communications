@@ -30,9 +30,8 @@ void main() {
       isTrue,
     );
     expect(
-      FlutterAiCommunicationsMacos(
-        backend: _RecordingBackend(),
-      ).observesCapabilitiesAfterStart,
+      FlutterAiCommunicationsMacos(backend: _RecordingBackend())
+          .observesCapabilitiesAfterStart,
       isFalse,
     );
   });
@@ -139,55 +138,52 @@ void main() {
     expect(adapter.lastObservedRoute.renderId, isNot('usb-out'));
   });
 
-  test(
-    'startNative arms no timer; the Observed route is pushed by the backend event',
-    () async {
-      var timersCreated = 0;
-      final backend = _RecordingBackend();
-      final adapter = FlutterAiCommunicationsMacos(backend: backend);
-      final seen = <OsRouteChange>[];
-      final sub = adapter.osRouteChanges.listen(seen.add);
-      addTearDown(() async {
-        await sub.cancel();
-        await adapter.stopNative();
-        await backend.deviceEvents.close();
-      });
+  test('startNative arms no timer; the Observed route is pushed by the backend event', () async {
+    var timersCreated = 0;
+    final backend = _RecordingBackend();
+    final adapter = FlutterAiCommunicationsMacos(backend: backend);
+    final seen = <OsRouteChange>[];
+    final sub = adapter.osRouteChanges.listen(seen.add);
+    addTearDown(() async {
+      await sub.cancel();
+      await adapter.stopNative();
+      await backend.deviceEvents.close();
+    });
 
-      final started = await runZoned(
-        () => adapter.startNative(captureId: 'usb-in', renderId: 'usb-out'),
-        zoneSpecification: ZoneSpecification(
-          createTimer: (self, parent, zone, duration, callback) {
-            timersCreated++;
-            return parent.createTimer(zone, duration, callback);
-          },
-          createPeriodicTimer: (self, parent, zone, period, callback) {
-            timersCreated++;
-            return parent.createPeriodicTimer(zone, period, callback);
-          },
-        ),
-      );
-      expect(started, NativeGraphStart.started);
-      expect(timersCreated, 0, reason: 'a timer would poll the backend');
+    final started = await runZoned(
+      () => adapter.startNative(captureId: 'usb-in', renderId: 'usb-out'),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          timersCreated++;
+          return parent.createTimer(zone, duration, callback);
+        },
+        createPeriodicTimer: (self, parent, zone, period, callback) {
+          timersCreated++;
+          return parent.createPeriodicTimer(zone, period, callback);
+        },
+      ),
+    );
+    expect(started, NativeGraphStart.started);
+    expect(timersCreated, 0, reason: 'a timer would poll the backend');
 
-      backend.bound = const PairingSnapshot(
-        captureId: 'built-in-in',
-        renderId: 'built-in-out',
-      );
-      await Future<void>.delayed(Duration.zero);
-      expect(
-        adapter.lastObservedRoute.captureId,
-        'usb-in',
-        reason: 'nothing noticed the move before the backend event',
-      );
+    backend.bound = const PairingSnapshot(
+      captureId: 'built-in-in',
+      renderId: 'built-in-out',
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      adapter.lastObservedRoute.captureId,
+      'usb-in',
+      reason: 'nothing noticed the move before the backend event',
+    );
 
-      backend.deviceEvents.add(null);
-      await Future<void>.delayed(Duration.zero);
-      expect(adapter.lastObservedRoute.captureId, 'built-in-in');
-      expect(adapter.lastObservedRoute.renderId, 'built-in-out');
-      expect(seen.last.captureId, 'built-in-in');
-      expect(seen.last.renderId, 'built-in-out');
-    },
-  );
+    backend.deviceEvents.add(null);
+    await Future<void>.delayed(Duration.zero);
+    expect(adapter.lastObservedRoute.captureId, 'built-in-in');
+    expect(adapter.lastObservedRoute.renderId, 'built-in-out');
+    expect(seen.last.captureId, 'built-in-in');
+    expect(seen.last.renderId, 'built-in-out');
+  });
 
   test(
     'a failing enumerate on a device event is logged and the route is still pushed (#159)',
@@ -229,8 +225,7 @@ void main() {
     'FlutterAiCommunicationsMacos injected backend',
     (initial) => _MacosBackendHarness(initial).started(),
     notApplicable: {
-      EndpointCatalogCase.observationForwarded:
-          'the injected backend has no begin/end observation; the channel path below covers it',
+      EndpointCatalogCase.observationForwarded: 'the injected backend has no begin/end observation; the channel path below covers it',
     },
   );
 

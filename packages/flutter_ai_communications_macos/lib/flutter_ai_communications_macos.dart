@@ -160,11 +160,15 @@ final class FlutterAiCommunicationsMacos
       _path.add(const CoverageHint.ok());
       _emitObserved(force: true);
       _deviceWatch ??= backend.deviceChanges.listen((_) {
+        List<Endpoint>? endpoints;
         try {
-          _catalog.add(backend.enumerate());
+          endpoints = backend.enumerate();
         } on Object catch (error, stack) {
           // The route is pushed even when the catalog cannot be read.
           _log.warning('enumerate failed on a device change', error, stack);
+        }
+        if (endpoints != null) {
+          _catalog.add(endpoints);
         }
         _emitObserved();
       });
