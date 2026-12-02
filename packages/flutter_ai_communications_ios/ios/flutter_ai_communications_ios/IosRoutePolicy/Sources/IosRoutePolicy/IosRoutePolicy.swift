@@ -153,11 +153,20 @@ public enum IosRoutePolicy {
     /// route. `AVAudioSession` reports no port for them until the OS routes to
     /// them, and `AVRoutePickerView` and `MPVolumeView` are system UI that
     /// exposes no list. Nothing is invented for them.
+    ///
+    /// Selection limit: iOS routes a Bluetooth HFP or LE device as one pair, by
+    /// preferring its input (`setPreferredInput`), so a listed output of such
+    /// a device is only reachable together with its paired input. The
+    /// Communications manager resolves that mate (Explicit selection takes the
+    /// render's hardware Pair capture), and the adapter prefers the selected
+    /// capture's pair. A host that picks that output with a different capture
+    /// (the built-in microphone) gets the route the OS chooses: pick output
+    /// and input as a pair.
     public static func catalog(_ snapshot: IosRouteSnapshot) -> [IosCatalogEndpoint] {
         let currentInput = snapshot.currentInputs.first
         let currentOutput = snapshot.currentOutputs.first
         let hasReceiver = hasReceiver(
-            currentOutputIsReceiver: snapshot.currentOutputs.contains { $0.portType == "Receiver" },
+            currentOutputIsReceiver: snapshot.currentOutputs.contains { $0.portType == IosPortType.builtInReceiver },
             idiomIsPhone: snapshot.idiomIsPhone
         )
         let builtins = builtinEndpoints(hasReceiver: hasReceiver).map {
@@ -254,19 +263,19 @@ public enum IosRoutePolicy {
     /// Bluetooth HFP and LE ports carry both directions, so an available input
     /// of that type proves the device's output exists.
     static func impliesPairedOutput(portType: String) -> Bool {
-        portType == "BluetoothHFP" || portType == "BluetoothLE"
+        portType == IosPortType.bluetoothHFP || portType == IosPortType.bluetoothLE
     }
 
     /// Route class of an AVAudioSession port type (`AVAudioSession.Port.rawValue`).
     public static func routeClass(portType: String) -> String {
         switch portType {
-        case "MicrophoneBuiltIn", "Receiver":
+        case IosPortType.builtInMic, IosPortType.builtInReceiver:
             return "handset"
-        case "Speaker":
+        case IosPortType.builtInSpeaker:
             return "speakerphone"
-        case "BluetoothHFP", "BluetoothA2DP", "BluetoothLE":
+        case IosPortType.bluetoothHFP, IosPortType.bluetoothA2DP, IosPortType.bluetoothLE:
             return "bluetooth"
-        case "CarAudio":
+        case IosPortType.carAudio:
             return "car"
         default:
             return "wired"
@@ -365,11 +374,11 @@ public enum IosRoutePolicy {
     /// name-based; HFP is a headset and carAudio is a car head unit.
     public static func formFactor(portType: String) -> String {
         switch portType {
-        case "BluetoothHFP", "BluetoothLE":
+        case IosPortType.bluetoothHFP, IosPortType.bluetoothLE:
             return "headset"
-        case "CarAudio":
+        case IosPortType.carAudio:
             return "car"
-        case "Receiver":
+        case IosPortType.builtInReceiver:
             return "handset"
         default:
             return "unknown"
@@ -399,7 +408,7 @@ public enum IosRoutePolicy {
 
     public static func isBuiltinPort(portType: String?) -> Bool {
         switch portType {
-        case nil, "MicrophoneBuiltIn", "Speaker", "Receiver":
+        case nil, IosPortType.builtInMic, IosPortType.builtInSpeaker, IosPortType.builtInReceiver:
             return true
         default:
             return false
@@ -409,7 +418,7 @@ public enum IosRoutePolicy {
     /// Input ports that may appear as capture Endpoints (issue #88).
     public static func isCaptureCapableAccessory(portType: String) -> Bool {
         switch portType {
-        case "BluetoothHFP", "BluetoothLE", "HeadsetMic":
+        case IosPortType.bluetoothHFP, IosPortType.bluetoothLE, IosPortType.headsetMic:
             return true
         default:
             return false

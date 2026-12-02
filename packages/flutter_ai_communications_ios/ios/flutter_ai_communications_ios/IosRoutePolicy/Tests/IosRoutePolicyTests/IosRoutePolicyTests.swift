@@ -83,12 +83,12 @@ import Testing
         output: IosObservedPort(
             routeClass: "bluetooth",
             pairId: "airpods",
-            portType: "BluetoothA2DP"
+            portType: IosPortType.bluetoothA2DP
         ),
         input: IosObservedPort(
             routeClass: "handset",
             pairId: "handset",
-            portType: "MicrophoneBuiltIn"
+            portType: IosPortType.builtInMic
         )
     )
     #expect(ids.capture == "handset-in")
@@ -100,12 +100,12 @@ import Testing
         output: IosObservedPort(
             routeClass: "bluetooth",
             pairId: "airpods",
-            portType: "BluetoothHFP"
+            portType: IosPortType.bluetoothHFP
         ),
         input: IosObservedPort(
             routeClass: "bluetooth",
             pairId: "airpods",
-            portType: "BluetoothHFP"
+            portType: IosPortType.bluetoothHFP
         )
     )
     #expect(ids.capture == "airpods-in")
@@ -117,7 +117,7 @@ import Testing
         output: IosObservedPort(
             routeClass: "bluetooth",
             pairId: "airpods",
-            portType: "BluetoothA2DP"
+            portType: IosPortType.bluetoothA2DP
         ),
         input: nil
     )
@@ -130,12 +130,12 @@ import Testing
         output: IosObservedPort(
             routeClass: "speakerphone",
             pairId: "speakerphone",
-            portType: "Speaker"
+            portType: IosPortType.builtInSpeaker
         ),
         input: IosObservedPort(
             routeClass: "handset",
             pairId: "handset",
-            portType: "MicrophoneBuiltIn"
+            portType: IosPortType.builtInMic
         )
     )
     #expect(ids.capture == "speaker-in")
@@ -143,15 +143,15 @@ import Testing
 }
 
 @Test func hfpPortIsHeadsetFormFactor() {
-    #expect(IosRoutePolicy.formFactor(portType: "BluetoothHFP") == "headset")
+    #expect(IosRoutePolicy.formFactor(portType: IosPortType.bluetoothHFP) == "headset")
 }
 
 @Test func carAudioPortIsCarFormFactor() {
-    #expect(IosRoutePolicy.formFactor(portType: "CarAudio") == "car")
+    #expect(IosRoutePolicy.formFactor(portType: IosPortType.carAudio) == "car")
 }
 
 @Test func a2dpPortStaysUnknownUntilANameOrClassMatch() {
-    #expect(IosRoutePolicy.formFactor(portType: "BluetoothA2DP") == "unknown")
+    #expect(IosRoutePolicy.formFactor(portType: IosPortType.bluetoothA2DP) == "unknown")
 }
 
 @Test func builtinHandsetRouteIsHandsetFormFactor() {
@@ -160,15 +160,15 @@ import Testing
 }
 
 @Test func hfpLeAndHeadsetMicAreCaptureCapable() {
-    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: "BluetoothHFP"))
-    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: "BluetoothLE"))
-    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: "HeadsetMic"))
+    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: IosPortType.bluetoothHFP))
+    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: IosPortType.bluetoothLE))
+    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: IosPortType.headsetMic))
 }
 
 @Test func a2dpHeadphonesAndCarAudioAreNotCaptureCapable() {
-    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: "BluetoothA2DP") == false)
-    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: "Headphones") == false)
-    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: "CarAudio") == false)
+    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: IosPortType.bluetoothA2DP) == false)
+    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: IosPortType.headphones) == false)
+    #expect(IosRoutePolicy.isCaptureCapableAccessory(portType: IosPortType.carAudio) == false)
 }
 
 @Test func hardwarePairTokenStripsTscoAndTaclSuffixes() {
@@ -193,24 +193,24 @@ import Testing
         IosRoutePolicy.builtinIsOsDefault(
             routeClass: "speakerphone",
             isCapture: true,
-            inputPortType: "MicrophoneBuiltIn",
-            outputPortType: "Receiver"
+            inputPortType: IosPortType.builtInMic,
+            outputPortType: IosPortType.builtInReceiver
         )
     )
     #expect(
         IosRoutePolicy.builtinIsOsDefault(
             routeClass: "speakerphone",
             isCapture: false,
-            inputPortType: "MicrophoneBuiltIn",
-            outputPortType: "Receiver"
+            inputPortType: IosPortType.builtInMic,
+            outputPortType: IosPortType.builtInReceiver
         )
     )
     #expect(
         IosRoutePolicy.builtinIsOsDefault(
             routeClass: "handset",
             isCapture: false,
-            inputPortType: "MicrophoneBuiltIn",
-            outputPortType: "Receiver"
+            inputPortType: IosPortType.builtInMic,
+            outputPortType: IosPortType.builtInReceiver
         ) == false
     )
 }
@@ -220,8 +220,8 @@ import Testing
         IosRoutePolicy.builtinIsOsDefault(
             routeClass: "speakerphone",
             isCapture: false,
-            inputPortType: "MicrophoneBuiltIn",
-            outputPortType: "Speaker"
+            inputPortType: IosPortType.builtInMic,
+            outputPortType: IosPortType.builtInSpeaker
         )
     )
 }
@@ -231,16 +231,16 @@ import Testing
         IosRoutePolicy.builtinIsOsDefault(
             routeClass: "speakerphone",
             isCapture: false,
-            inputPortType: "BluetoothHFP",
-            outputPortType: "BluetoothHFP"
+            inputPortType: IosPortType.bluetoothHFP,
+            outputPortType: IosPortType.bluetoothHFP
         ) == false
     )
     #expect(
         IosRoutePolicy.builtinIsOsDefault(
             routeClass: "speakerphone",
             isCapture: true,
-            inputPortType: "BluetoothHFP",
-            outputPortType: "BluetoothHFP"
+            inputPortType: IosPortType.bluetoothHFP,
+            outputPortType: IosPortType.bluetoothHFP
         ) == false
     )
 }

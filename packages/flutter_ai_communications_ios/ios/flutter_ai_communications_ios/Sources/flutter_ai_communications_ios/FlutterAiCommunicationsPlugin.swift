@@ -356,6 +356,9 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       name: AVAudioSession.mediaServicesWereResetNotification,
       object: session
     )
+    // The symbol is in the iOS 26 SDK (Swift 6.2, Xcode 26); an older Xcode
+    // builds the plugin without it and earlier systems never post it.
+    #if compiler(>=6.2)
     if #available(iOS 26.0, *) {
       center.addObserver(
         self,
@@ -364,6 +367,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
         object: session
       )
     }
+    #endif
   }
 
   private func removeRouteEventObservers() {
@@ -379,6 +383,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       name: AVAudioSession.mediaServicesWereResetNotification,
       object: session
     )
+    #if compiler(>=6.2)
     if #available(iOS 26.0, *) {
       center.removeObserver(
         self,
@@ -386,6 +391,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
         object: session
       )
     }
+    #endif
     catalogRouteObserverAdded = false
   }
 
@@ -405,6 +411,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
       try session.setPreferredSampleRate(24_000)
       try session.setActive(true)
+      observeSessionEvents(session)
       return
     }
     var options: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
@@ -429,6 +436,14 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       IosVoiceProcessingPolicy.preferredOutputChannelCount(voiceProcessing: voiceProcessing)
     )
     applyRoute()
+    observeSessionEvents(session)
+    observeMicrophoneMode()
+  }
+
+  /// Route, media-services-reset, available-inputs and interruption events for
+  /// a Session. Every earlier registration is dropped first, so repeated
+  /// configuration never registers a handler twice.
+  private func observeSessionEvents(_ session: AVAudioSession) {
     NotificationCenter.default.removeObserver(self)
     observeRouteEvents(session)
     catalogRouteObserverAdded = true
@@ -438,7 +453,6 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       name: AVAudioSession.interruptionNotification,
       object: session
     )
-    observeMicrophoneMode()
   }
 
   private func startEngine() throws {
@@ -752,13 +766,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
   }
 
   private func desiresSpeaker() -> Bool {
-    selectedRenderId == "speakerphone-out" || selectedRenderId == "speaker-out"
-  }
-
-  private func observedMatchesDesired() -> Bool {
-    let session = AVAudioSession.sharedInstance()
-    let ids = catalogIds(from: session)
-    return ids.capture == selectedCaptureId && ids.render == selectedRenderId
+    IosRouteEventPolicy.wantsSpeaker(renderId: selectedRenderId)
   }
 
   private func preferredInput() -> AVAudioSessionPortDescription? {
@@ -983,8 +991,8 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     if IosRouteEventPolicy.shouldReassertSpeaker(
       reason: reason,
       running: running,
-      desiresSpeaker: desiresSpeaker(),
-      observedMatchesDesired: observedMatchesDesired()
+      desiredRenderId: selectedRenderId,
+      observedRenderId: catalogIds(from: AVAudioSession.sharedInstance()).render
     ) {
       applyRoute()
     }
@@ -1069,10 +1077,10 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
 
   @objc private func handleInterruption(_ notification: Notification) {
     let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-    if type == AVAudioSession.InterruptionType.began.rawValue {
-      eventSink?(["type": "focus", "payload": "interrupted"])
-    } else {
-      eventSink?(["type": "focus", "payload": "active"])
+    let focus =
+      type == AVAudioSession.InterruptionType.began.rawValue ? "interrupted" : "active"
+    onPlatformThread { [weak self] in
+      self?.eventSink?(["type": "focus", "payload": focus])
     }
   }
 }

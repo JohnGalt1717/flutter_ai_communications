@@ -4,14 +4,14 @@ import Testing
 private func reassert(
     _ reason: IosRouteChangeReason,
     running: Bool = true,
-    desiresSpeaker: Bool = true,
-    observedMatchesDesired: Bool = false
+    desiredRenderId: String? = "speaker-out",
+    observedRenderId: String? = "handset-out"
 ) -> Bool {
     IosRouteEventPolicy.shouldReassertSpeaker(
         reason: reason,
         running: running,
-        desiresSpeaker: desiresSpeaker,
-        observedMatchesDesired: observedMatchesDesired
+        desiredRenderId: desiredRenderId,
+        observedRenderId: observedRenderId
     )
 }
 
@@ -67,15 +67,15 @@ private func reassert(
     ]
     for reason in every {
         #expect(
-            reassert(reason, observedMatchesDesired: true) == false,
+            reassert(reason, observedRenderId: "speaker-out") == false,
             "\(reason) must not re-assert a route that already matches"
         )
     }
 }
 
 @Test func noReassertWhenTheUserDoesNotWantSpeaker() {
-    #expect(reassert(.categoryChange, desiresSpeaker: false) == false)
-    #expect(reassert(.oldDeviceUnavailable, desiresSpeaker: false) == false)
+    #expect(reassert(.categoryChange, desiredRenderId: "handset-out") == false)
+    #expect(reassert(.oldDeviceUnavailable, desiredRenderId: "airpods-out") == false)
 }
 
 @Test func noReassertWhenNoSessionIsRunning() {
@@ -88,8 +88,34 @@ private func reassert(
     #expect(reassert(.categoryChange))
     // Event 2: the override's own notification arrives while the route is still
     // wrong or already right: neither re-asserts.
-    #expect(reassert(.override, observedMatchesDesired: false) == false)
-    #expect(reassert(.override, observedMatchesDesired: true) == false)
+    #expect(reassert(.override, observedRenderId: "handset-out") == false)
+    #expect(reassert(.override, observedRenderId: "speaker-out") == false)
+}
+
+@Test func onlyTheRenderSideDecidesTheReassert() {
+    // Speaker output wanted with a Bluetooth microphone selected: the override
+    // moves the input to the built-in microphone, so capture never matches the
+    // selection. The policy is not given the capture id, so that mismatch cannot
+    // keep a route that already renders on the speaker re-asserting.
+    #expect(reassert(.categoryChange, observedRenderId: "speaker-out") == false)
+    #expect(reassert(.routeConfigurationChange, observedRenderId: "speaker-out") == false)
+    // The same Session whose render left the speaker does re-assert.
+    #expect(reassert(.categoryChange, observedRenderId: "handset-out"))
+}
+
+@Test func theOlderSpeakerSpellingIsStillWantedAndConvergesOnTheSpeaker() {
+    #expect(IosRouteEventPolicy.wantsSpeaker(renderId: "speakerphone-out"))
+    #expect(IosRouteEventPolicy.wantsSpeaker(renderId: "speaker-out"))
+    #expect(IosRouteEventPolicy.wantsSpeaker(renderId: "handset-out") == false)
+    #expect(IosRouteEventPolicy.wantsSpeaker(renderId: nil) == false)
+    #expect(
+        reassert(.categoryChange, desiredRenderId: "speakerphone-out", observedRenderId: "speaker-out")
+            == false
+    )
+}
+
+@Test func noObservedRenderMeansTheRouteIsOffTheSpeaker() {
+    #expect(reassert(.oldDeviceUnavailable, observedRenderId: nil))
 }
 
 // MARK: media services reset

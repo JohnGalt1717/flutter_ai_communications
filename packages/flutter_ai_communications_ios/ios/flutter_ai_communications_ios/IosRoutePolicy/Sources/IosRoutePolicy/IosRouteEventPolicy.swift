@@ -51,14 +51,22 @@ public enum IosRouteEventPolicy {
     ///   the override cannot make the route match.
     /// - `.noSuitableRouteForCategory`: no override can fix it.
     ///
-    /// A route that already matches the desired speaker never re-asserts.
+    /// A route whose render is already the speaker never re-asserts.
+    ///
+    /// Only the render side is compared. With the speaker wanted and a
+    /// Bluetooth microphone selected, the speaker override moves the input to
+    /// the built-in microphone, so capture can never match; comparing capture
+    /// would re-assert on every route event for as long as the Session runs.
     public static func shouldReassertSpeaker(
         reason: IosRouteChangeReason,
         running: Bool,
-        desiresSpeaker: Bool,
-        observedMatchesDesired: Bool
+        desiredRenderId: String?,
+        observedRenderId: String?
     ) -> Bool {
-        guard running, desiresSpeaker, !observedMatchesDesired else { return false }
+        guard running,
+            wantsSpeaker(renderId: desiredRenderId),
+            observedRenderId != speakerRenderId
+        else { return false }
         switch reason {
         case .override, .noSuitableRouteForCategory:
             return false
@@ -66,6 +74,15 @@ public enum IosRouteEventPolicy {
             .wakeFromSleep, .routeConfigurationChange:
             return true
         }
+    }
+
+    /// The catalog id the adapter observes when the speaker is the output.
+    static let speakerRenderId = "speaker-out"
+
+    /// The speaker is wanted when the selected render is the built-in speaker
+    /// (`speakerphone-out` is the older spelling of the same Endpoint).
+    public static func wantsSpeaker(renderId: String?) -> Bool {
+        renderId == speakerRenderId || renderId == "speakerphone-out"
     }
 
     public static func mediaServicesRecovery(

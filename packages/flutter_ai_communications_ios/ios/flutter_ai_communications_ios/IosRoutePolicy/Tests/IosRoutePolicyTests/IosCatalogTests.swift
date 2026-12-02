@@ -2,21 +2,21 @@ import Testing
 @testable import IosRoutePolicy
 
 private let builtinMic = IosPortDescription(
-    portType: "MicrophoneBuiltIn", name: "iPhone Microphone", uid: "Built-In Microphone"
+    portType: IosPortType.builtInMic, name: "iPhone Microphone", uid: "Built-In Microphone"
 )
 private let receiver = IosPortDescription(
-    portType: "Receiver", name: "Receiver", uid: "Built-In Receiver"
+    portType: IosPortType.builtInReceiver, name: "Receiver", uid: "Built-In Receiver"
 )
 private let speaker = IosPortDescription(
-    portType: "Speaker", name: "Speaker", uid: "Built-In Speaker"
+    portType: IosPortType.builtInSpeaker, name: "Speaker", uid: "Built-In Speaker"
 )
 
 private func hfp(_ name: String, address: String = "AA:BB:CC:DD:EE:FF") -> IosPortDescription {
-    IosPortDescription(portType: "BluetoothHFP", name: name, uid: "\(address)-tsco")
+    IosPortDescription(portType: IosPortType.bluetoothHFP, name: name, uid: "\(address)-tsco")
 }
 
 private func a2dp(_ name: String, address: String = "AA:BB:CC:DD:EE:FF") -> IosPortDescription {
-    IosPortDescription(portType: "BluetoothA2DP", name: name, uid: "\(address)-tacl")
+    IosPortDescription(portType: IosPortType.bluetoothA2DP, name: name, uid: "\(address)-tacl")
 }
 
 private func catalog(
@@ -126,7 +126,7 @@ private func row(_ items: [IosCatalogEndpoint], _ id: String) -> IosCatalogEndpo
 }
 
 @Test func bluetoothLowEnergyInputImpliesItsOutputToo() {
-    let le = IosPortDescription(portType: "BluetoothLE", name: "LE Buds", uid: "LE-UID-1")
+    let le = IosPortDescription(portType: IosPortType.bluetoothLE, name: "LE Buds", uid: "LE-UID-1")
     let items = catalog(currentOutputs: [speaker], availableInputs: [builtinMic, le])
     #expect(row(items, "LE-UID-1-in")?.formFactor == "headset")
     #expect(row(items, "LE-UID-1-out")?.routeClass == "bluetooth")
@@ -153,8 +153,8 @@ private func row(_ items: [IosCatalogEndpoint], _ id: String) -> IosCatalogEndpo
 }
 
 @Test func inputsThatAreNotBluetoothImplyNoOutput() {
-    let usb = IosPortDescription(portType: "USBAudio", name: "USB Mic", uid: "USB-UID")
-    let car = IosPortDescription(portType: "CarAudio", name: "Car", uid: "CAR-UID")
+    let usb = IosPortDescription(portType: IosPortType.usbAudio, name: "USB Mic", uid: "USB-UID")
+    let car = IosPortDescription(portType: IosPortType.carAudio, name: "Car", uid: "CAR-UID")
     let items = catalog(currentOutputs: [speaker], availableInputs: [builtinMic, usb, car])
     #expect(row(items, "USB-UID-out") == nil)
     #expect(row(items, "CAR-UID-out") == nil)
@@ -163,9 +163,9 @@ private func row(_ items: [IosCatalogEndpoint], _ id: String) -> IosCatalogEndpo
 
 @Test func routedWiredHeadphonesAndCarAreRenderRows() {
     let headphones = IosPortDescription(
-        portType: "Headphones", name: "Headphones", uid: "Wired Headphones"
+        portType: IosPortType.headphones, name: "Headphones", uid: "Wired Headphones"
     )
-    let car = IosPortDescription(portType: "CarAudio", name: "Car", uid: "CAR-UID")
+    let car = IosPortDescription(portType: IosPortType.carAudio, name: "Car", uid: "CAR-UID")
     let items = catalog(currentOutputs: [headphones, car])
     #expect(row(items, "Wired Headphones-out")?.routeClass == "wired")
     #expect(row(items, "CAR-UID-out")?.formFactor == "car")
@@ -197,15 +197,15 @@ private func row(_ items: [IosCatalogEndpoint], _ id: String) -> IosCatalogEndpo
 // MARK: port mapping
 
 @Test func portTypesMapToRouteClasses() {
-    #expect(IosRoutePolicy.routeClass(portType: "MicrophoneBuiltIn") == "handset")
-    #expect(IosRoutePolicy.routeClass(portType: "Receiver") == "handset")
-    #expect(IosRoutePolicy.routeClass(portType: "Speaker") == "speakerphone")
-    #expect(IosRoutePolicy.routeClass(portType: "BluetoothHFP") == "bluetooth")
-    #expect(IosRoutePolicy.routeClass(portType: "BluetoothA2DP") == "bluetooth")
-    #expect(IosRoutePolicy.routeClass(portType: "BluetoothLE") == "bluetooth")
-    #expect(IosRoutePolicy.routeClass(portType: "CarAudio") == "car")
-    #expect(IosRoutePolicy.routeClass(portType: "Headphones") == "wired")
-    #expect(IosRoutePolicy.routeClass(portType: "USBAudio") == "wired")
+    #expect(IosRoutePolicy.routeClass(portType: IosPortType.builtInMic) == "handset")
+    #expect(IosRoutePolicy.routeClass(portType: IosPortType.builtInReceiver) == "handset")
+    #expect(IosRoutePolicy.routeClass(portType: IosPortType.builtInSpeaker) == "speakerphone")
+    #expect(IosRoutePolicy.routeClass(portType: IosPortType.bluetoothHFP) == "bluetooth")
+    #expect(IosRoutePolicy.routeClass(portType: IosPortType.bluetoothA2DP) == "bluetooth")
+    #expect(IosRoutePolicy.routeClass(portType: IosPortType.bluetoothLE) == "bluetooth")
+    #expect(IosRoutePolicy.routeClass(portType: IosPortType.carAudio) == "car")
+    #expect(IosRoutePolicy.routeClass(portType: IosPortType.headphones) == "wired")
+    #expect(IosRoutePolicy.routeClass(portType: IosPortType.usbAudio) == "wired")
     #expect(IosRoutePolicy.routeClass(portType: "SomethingNew") == "wired")
 }
 
