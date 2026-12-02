@@ -237,7 +237,6 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       emitCatalog()
       emitIsolation()
       emitRoute()
-      scheduleSpeakerReassert()
       result(startedFormatMap())
     } catch {
       result("failed")
@@ -309,8 +308,11 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     )
     catalogObservationDepth = plan.depth
     catalogObservationOwnsSession = plan.ownsSession
+    // The engine is gone, so nothing can receive a session event: release every
+    // observer even when a Session is still running (no leak past detach).
+    NotificationCenter.default.removeObserver(self)
+    catalogRouteObserverAdded = false
     if plan.deactivate {
-      removeCatalogRouteObserver()
       try? AVAudioSession.sharedInstance().setActive(
         false,
         options: .notifyOthersOnDeactivation
@@ -332,25 +334,72 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
 
   private func addCatalogRouteObserver(_ session: AVAudioSession) {
     guard !catalogRouteObserverAdded else { return }
-    NotificationCenter.default.addObserver(
+    observeRouteEvents(session)
+    catalogRouteObserverAdded = true
+  }
+
+  /// The three session events that move the catalog or the route: a route
+  /// change, a change of the available inputs (iOS 26+; earlier systems post
+  /// no event for an input that becomes available without a route change) and
+  /// a media-services reset.
+  private func observeRouteEvents(_ session: AVAudioSession) {
+    let center = NotificationCenter.default
+    center.addObserver(
       self,
       selector: #selector(handleRouteChange),
       name: AVAudioSession.routeChangeNotification,
       object: session
     )
-    catalogRouteObserverAdded = true
+    center.addObserver(
+      self,
+      selector: #selector(handleMediaServicesReset),
+      name: AVAudioSession.mediaServicesWereResetNotification,
+      object: session
+    )
+    // The symbol is in the iOS 26 SDK (Swift 6.2, Xcode 26); an older Xcode
+    // builds the plugin without it and earlier systems never post it.
+    #if compiler(>=6.2)
+    if #available(iOS 26.0, *) {
+      center.addObserver(
+        self,
+        selector: #selector(handleAvailableInputsChange),
+        name: AVAudioSession.availableInputsChangeNotification,
+        object: session
+      )
+    }
+    #endif
+  }
+
+  private func removeRouteEventObservers() {
+    let center = NotificationCenter.default
+    let session = AVAudioSession.sharedInstance()
+    center.removeObserver(
+      self,
+      name: AVAudioSession.routeChangeNotification,
+      object: session
+    )
+    center.removeObserver(
+      self,
+      name: AVAudioSession.mediaServicesWereResetNotification,
+      object: session
+    )
+    #if compiler(>=6.2)
+    if #available(iOS 26.0, *) {
+      center.removeObserver(
+        self,
+        name: AVAudioSession.availableInputsChangeNotification,
+        object: session
+      )
+    }
+    #endif
+    catalogRouteObserverAdded = false
   }
 
   private func removeCatalogRouteObserver() {
     guard catalogRouteObserverAdded else { return }
     // Only remove when a live Session is not using the same observer.
     if running { return }
-    NotificationCenter.default.removeObserver(
-      self,
-      name: AVAudioSession.routeChangeNotification,
-      object: AVAudioSession.sharedInstance()
-    )
-    catalogRouteObserverAdded = false
+    removeRouteEventObservers()
   }
 
   private func configureSession() throws {
@@ -362,6 +411,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
       try session.setPreferredSampleRate(24_000)
       try session.setActive(true)
+      observeSessionEvents(session)
       return
     }
     var options: AVAudioSession.CategoryOptions = [.allowBluetooth, .allowBluetoothA2DP]
@@ -386,14 +436,16 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       IosVoiceProcessingPolicy.preferredOutputChannelCount(voiceProcessing: voiceProcessing)
     )
     applyRoute()
+    observeSessionEvents(session)
+    observeMicrophoneMode()
+  }
+
+  /// Route, media-services-reset, available-inputs and interruption events for
+  /// a Session. Every earlier registration is dropped first, so repeated
+  /// configuration never registers a handler twice.
+  private func observeSessionEvents(_ session: AVAudioSession) {
     NotificationCenter.default.removeObserver(self)
-    catalogRouteObserverAdded = false
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleRouteChange),
-      name: AVAudioSession.routeChangeNotification,
-      object: session
-    )
+    observeRouteEvents(session)
     catalogRouteObserverAdded = true
     NotificationCenter.default.addObserver(
       self,
@@ -401,7 +453,6 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
       name: AVAudioSession.interruptionNotification,
       object: session
     )
-    observeMicrophoneMode()
   }
 
   private func startEngine() throws {
@@ -480,7 +531,6 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     try next.start()
     if wantCapture, IosVoiceProcessingPolicy.mustReapplyRouteAfterVoiceProcessing {
       applyRoute()
-      scheduleSpeakerReassert()
     }
     engine = next
     player = playerNode
@@ -670,7 +720,6 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     }
     emitRoute()
     emitIsolation()
-    scheduleSpeakerReassert()
   }
 
   private func startedFormatMap() -> [String: Any] {
@@ -717,28 +766,7 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
   }
 
   private func desiresSpeaker() -> Bool {
-    selectedRenderId == "speakerphone-out" || selectedRenderId == "speaker-out"
-  }
-
-  private func observedMatchesDesired() -> Bool {
-    let session = AVAudioSession.sharedInstance()
-    let ids = catalogIds(from: session)
-    return ids.capture == selectedCaptureId && ids.render == selectedRenderId
-  }
-
-  /// VPIO restores the receiver asynchronously after override. Reassert only
-  /// while Desired is still speaker and Observed has not converged.
-  private func scheduleSpeakerReassert() {
-    guard desiresSpeaker() else { return }
-    let generationAtSchedule = generation
-    for delay in [0.05, 0.15, 0.35, 0.75, 1.25] as [TimeInterval] {
-      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-        guard let self, self.running, self.generation == generationAtSchedule else { return }
-        guard self.desiresSpeaker(), !self.observedMatchesDesired() else { return }
-        self.applyRoute()
-        self.emitRoute()
-      }
-    }
+    IosRouteEventPolicy.wantsSpeaker(renderId: selectedRenderId)
   }
 
   private func preferredInput() -> AVAudioSessionPortDescription? {
@@ -761,144 +789,33 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     return session.preferredInput
   }
 
+  /// The catalog is decided by `IosRoutePolicy.catalog` from what the OS
+  /// reports now; this only reads the session and shapes the wire map.
   private func enumerateEndpoints() -> [[String: Any]] {
     let session = AVAudioSession.sharedInstance()
-    let hasReceiver = IosRoutePolicy.hasReceiver(
-      currentOutputIsReceiver: session.currentRoute.outputs.contains {
-        $0.portType == .builtInReceiver
-      },
+    let snapshot = IosRouteSnapshot(
+      currentInputs: session.currentRoute.inputs.map(Self.describe),
+      currentOutputs: session.currentRoute.outputs.map(Self.describe),
+      availableInputs: (session.availableInputs ?? []).map(Self.describe),
       idiomIsPhone: UIDevice.current.userInterfaceIdiom == .phone
     )
-    let currentIn = session.currentRoute.inputs.first
-    let currentOut = session.currentRoute.outputs.first
-    var items = IosRoutePolicy.builtinEndpoints(hasReceiver: hasReceiver).map {
-      endpoint(
-        $0.id,
-        $0.name,
-        $0.routeClass,
-        $0.isCapture,
-        $0.pairId,
-        IosRoutePolicy.formFactor(routeClass: $0.routeClass),
-        osDefault: IosRoutePolicy.builtinIsOsDefault(
-          routeClass: $0.routeClass,
-          isCapture: $0.isCapture,
-          inputPortType: currentIn?.portType.rawValue,
-          outputPortType: currentOut?.portType.rawValue
-        )
-      )
-    }
-    for input in session.availableInputs ?? [] {
-      appendAccessory(
-        input.portType,
-        input.portName,
-        input.uid,
-        &items,
-        asInput: true,
-        osDefault: input.uid == currentIn?.uid
-      )
-    }
-    for output in session.currentRoute.outputs {
-      appendAccessory(
-        output.portType,
-        output.portName,
-        output.uid,
-        &items,
-        asInput: false,
-        osDefault: output.uid == currentOut?.uid
-      )
-    }
-    return items
+    return IosRoutePolicy.catalog(snapshot).map(Self.endpointMap)
   }
 
-  /// Capture rows only for HFP / LE / headsetMic inputs. A2DP and headphones
-  /// are render-only (issue #88). Pairing uses the uid hardware token (#90).
-  private func appendAccessory(
-    _ portType: AVAudioSession.Port,
-    _ name: String,
-    _ uid: String,
-    _ items: inout [[String: Any]],
-    asInput: Bool,
-    osDefault: Bool
-  ) {
-    let route = routeClass(for: portType)
-    if route == "handset" || route == "speakerphone" { return }
-    let pair = applePairId(route, name, uid)
-    let form = IosRoutePolicy.formFactor(portType: portType.rawValue)
-    if asInput {
-      guard isCaptureCapableAccessory(portType) else { return }
-      upsertAccessoryEndpoint(
-        id: "\(pair)-in",
-        name: name,
-        route: route,
-        capture: true,
-        pair: pair,
-        form: form,
-        osDefault: osDefault,
-        items: &items
-      )
-      return
-    }
-    upsertAccessoryEndpoint(
-      id: "\(pair)-out",
-      name: name,
-      route: route,
-      capture: false,
-      pair: pair,
-      form: form,
-      osDefault: osDefault,
-      items: &items
-    )
+  private static func describe(_ port: AVAudioSessionPortDescription) -> IosPortDescription {
+    IosPortDescription(portType: port.portType.rawValue, name: port.portName, uid: port.uid)
   }
 
-  private func isCaptureCapableAccessory(_ portType: AVAudioSession.Port) -> Bool {
-    IosRoutePolicy.isCaptureCapableAccessory(portType: portType.rawValue)
-  }
-
-  private func upsertAccessoryEndpoint(
-    id: String,
-    name: String,
-    route: String,
-    capture: Bool,
-    pair: String,
-    form: String,
-    osDefault: Bool,
-    items: inout [[String: Any]]
-  ) {
-    if let index = items.firstIndex(where: {
-      $0["pairId"] as? String == pair && $0["isCapture"] as? Bool == capture
-    }) {
-      if osDefault {
-        items[index]["osDefault"] = true
-      }
-      // Prefer a richer accessory name when the second half arrives.
-      if let existing = items[index]["name"] as? String, existing.count < name.count {
-        items[index]["name"] = name
-      }
-      return
-    }
-    items.append(
-      endpoint(id, name, route, capture, pair, form, osDefault: osDefault)
-    )
-  }
-
-  private func endpoint(
-    _ id: String,
-    _ name: String,
-    _ route: String,
-    _ capture: Bool,
-    _ pairId: String,
-    _ formFactor: String = "unknown",
-    osDefault: Bool = false
-  ) -> [String: Any] {
+  private static func endpointMap(_ endpoint: IosCatalogEndpoint) -> [String: Any] {
     [
-      "id": id,
-      "name": name,
-      "routeClass": route,
-      "isCapture": capture,
-      "pairId": pairId,
-      "osDefault": osDefault,
+      "id": endpoint.id,
+      "name": endpoint.name,
+      "routeClass": endpoint.routeClass,
+      "isCapture": endpoint.isCapture,
+      "pairId": endpoint.pairId,
+      "osDefault": endpoint.osDefault,
       "capabilities": [
-        "formFactor": formFactor,
+        "formFactor": endpoint.formFactor,
         "aec": false,
         "ns": false,
         "agc": false,
@@ -918,36 +835,11 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
   }
 
   private func pairId(for port: AVAudioSessionPortDescription) -> String {
-    applePairId(routeClass(for: port.portType), port.portName, port.uid)
-  }
-
-  /// Pair key is the port UID hardware token, not the display name (issue #90).
-  private func applePairId(_ route: String, _ name: String, _ uid: String) -> String {
-    switch route {
-    case "handset":
-      return "handset"
-    case "speakerphone":
-      return "speakerphone"
-    default:
-      return IosRoutePolicy.hardwarePairToken(uid: uid)
-    }
+    IosRoutePolicy.pairId(routeClass: routeClass(for: port.portType), uid: port.uid)
   }
 
   private func routeClass(for port: AVAudioSession.Port) -> String {
-    switch port {
-    case .builtInMic, .builtInReceiver:
-      return "handset"
-    case .builtInSpeaker:
-      return "speakerphone"
-    case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE:
-      return "bluetooth"
-    case .headphones, .headsetMic, .usbAudio:
-      return "wired"
-    case .carAudio:
-      return "car"
-    default:
-      return "wired"
-    }
+    IosRoutePolicy.routeClass(portType: port.rawValue)
   }
 
   private func emitCatalog() {
@@ -1073,17 +965,81 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
     eventSink?(["type": "path", "payload": payload])
   }
 
+  /// AVAudioSession posts these on a thread of its choosing; the plugin state
+  /// and the event sink belong to the platform thread.
+  private func onPlatformThread(_ work: @escaping () -> Void) {
+    if Thread.isMainThread {
+      work()
+    } else {
+      DispatchQueue.main.async(execute: work)
+    }
+  }
+
   @objc private func handleRouteChange(_ notification: Notification) {
-    // VPIO and setPreferredInput can asynchronously restore the receiver.
-    // Reassert only on mismatch so override itself does not loop forever.
-    if running, desiresSpeaker(), !observedMatchesDesired() {
+    let reason = IosRouteChangeReason(
+      avRawValue: notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+    )
+    onPlatformThread { [weak self] in self?.routeDidChange(reason: reason) }
+  }
+
+  /// VPIO, setPreferredInput and a headset leaving can restore the receiver on
+  /// their own. Each is a route-change event, so the speaker override is
+  /// re-applied here, once per event, when the policy says the event moved the
+  /// route off the speaker. The override's own event (`.override`) never
+  /// re-asserts and a matching route never does, so there is no loop and no timer.
+  private func routeDidChange(reason: IosRouteChangeReason) {
+    if IosRouteEventPolicy.shouldReassertSpeaker(
+      reason: reason,
+      running: running,
+      desiredRenderId: selectedRenderId,
+      observedRenderId: catalogIds(from: AVAudioSession.sharedInstance()).render
+    ) {
       applyRoute()
-      scheduleSpeakerReassert()
     }
     emitCatalog()
     emitRoute()
     emitIsolation()
     emitPath(alive: !AVAudioSession.sharedInstance().currentRoute.outputs.isEmpty)
+  }
+
+  /// An input became available or went away without a route change (iOS 26+).
+  @objc private func handleAvailableInputsChange(_ notification: Notification) {
+    onPlatformThread { [weak self] in self?.emitCatalog() }
+  }
+
+  /// The audio daemon restarted: the session category, the active state and the
+  /// engine are all stale. Rebuild what the plugin held, as `selectEndpoints`
+  /// does for a graph rebuild, then push what the OS reports now.
+  @objc private func handleMediaServicesReset(_ notification: Notification) {
+    onPlatformThread { [weak self] in self?.recoverFromMediaServicesReset() }
+  }
+
+  private func recoverFromMediaServicesReset() {
+    switch IosRouteEventPolicy.mediaServicesRecovery(
+      running: running,
+      observationOwnsSession: catalogObservationOwnsSession
+    ) {
+    case .rebuildGraph:
+      do {
+        try configureSession()
+        try startEngine()
+        if paused { engine?.pause() }
+      } catch {
+        emitPath(alive: false)
+        return
+      }
+    case .reactivateObservationSession:
+      do {
+        try activateCatalogObservationSession()
+      } catch {
+        catalogObservationOwnsSession = false
+      }
+    case .none:
+      return
+    }
+    emitCatalog()
+    emitRoute()
+    emitIsolation()
   }
 
   private func emitRoute() {
@@ -1121,10 +1077,10 @@ public class FlutterAiCommunicationsPlugin: NSObject, FlutterPlugin {
 
   @objc private func handleInterruption(_ notification: Notification) {
     let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-    if type == AVAudioSession.InterruptionType.began.rawValue {
-      eventSink?(["type": "focus", "payload": "interrupted"])
-    } else {
-      eventSink?(["type": "focus", "payload": "active"])
+    let focus =
+      type == AVAudioSession.InterruptionType.began.rawValue ? "interrupted" : "active"
+    onPlatformThread { [weak self] in
+      self?.eventSink?(["type": "focus", "payload": focus])
     }
   }
 }

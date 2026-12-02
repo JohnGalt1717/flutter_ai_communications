@@ -2,6 +2,7 @@
 
 ## 0.0.1
 
+* Speaker re-assert is driven by the route-change reason (pure `IosRouteEventPolicy`), not by `asyncAfter` retries. The plugin observes the media-services reset and (iOS 26+) the available-inputs change and pushes the catalog from them. The catalog lists an available Bluetooth HFP or LE headset that is not routed to; A2DP-only outputs are listed only while routed (the OS reports no port for them). `AVAudioSession.Port` raw values are one pinned table (A2DP is `BluetoothA2DPOutput`, the wired headset microphone is `MicrophoneWired`). Pick a Bluetooth output and input as a pair. See the root changelog.
 * Speakerphone ↔ handset selection applies `overrideOutputAudioPort` on the live graph; the engine is not restarted. Accessory picks may still rebuild.
 * Initial iOS adapter stub.
 * Ships as Swift Package Manager only. There is no CocoaPods podspec.
