@@ -9,19 +9,58 @@ public struct IosCatalogEndpoint: Equatable, Sendable {
     public let routeClass: String
     public let isCapture: Bool
     public let pairId: String
+    public let formFactor: String
+    public let osDefault: Bool
 
     public init(
         id: String,
         name: String,
         routeClass: String,
         isCapture: Bool,
-        pairId: String
+        pairId: String,
+        formFactor: String = "unknown",
+        osDefault: Bool = false
     ) {
         self.id = id
         self.name = name
         self.routeClass = routeClass
         self.isCapture = isCapture
         self.pairId = pairId
+        self.formFactor = formFactor
+        self.osDefault = osDefault
+    }
+}
+
+/// One AVAudioSession port as the OS reports it (`AVAudioSessionPortDescription`).
+public struct IosPortDescription: Equatable, Sendable {
+    public let portType: String
+    public let name: String
+    public let uid: String
+
+    public init(portType: String, name: String, uid: String) {
+        self.portType = portType
+        self.name = name
+        self.uid = uid
+    }
+}
+
+/// Everything the OS reports about routing at one moment.
+public struct IosRouteSnapshot: Equatable, Sendable {
+    public let currentInputs: [IosPortDescription]
+    public let currentOutputs: [IosPortDescription]
+    public let availableInputs: [IosPortDescription]
+    public let idiomIsPhone: Bool
+
+    public init(
+        currentInputs: [IosPortDescription],
+        currentOutputs: [IosPortDescription],
+        availableInputs: [IosPortDescription],
+        idiomIsPhone: Bool
+    ) {
+        self.currentInputs = currentInputs
+        self.currentOutputs = currentOutputs
+        self.availableInputs = availableInputs
+        self.idiomIsPhone = idiomIsPhone
     }
 }
 
@@ -93,6 +132,155 @@ public enum IosRoutePolicy {
             )
         )
         return items
+    }
+
+    /// The Endpoint catalog for what the OS reports now.
+    ///
+    /// iOS has no "available outputs" API. `AVAudioSession` reports the
+    /// current route (`currentRoute.inputs` and `.outputs`) and the inputs
+    /// available for routing (`availableInputs`, which is empty under the
+    /// playback category). An output appears in one of two ways:
+    ///
+    /// - It is on the current route: every current output is listed.
+    /// - It is the output half of an available Bluetooth HFP or LE input. Such
+    ///   a port is bidirectional and the adapter routes to the output by
+    ///   preferring that input, so the paired output is listed even while the
+    ///   OS routes elsewhere (the speaker override hides a connected headset).
+    ///
+    /// Limit: a Bluetooth A2DP output with no HFP or LE input (a speaker or
+    /// headphones with no microphone), wired headphones without a microphone,
+    /// and an AirPlay device are visible only while they are the current
+    /// route. `AVAudioSession` reports no port for them until the OS routes to
+    /// them, and `AVRoutePickerView` and `MPVolumeView` are system UI that
+    /// exposes no list. Nothing is invented for them.
+    public static func catalog(_ snapshot: IosRouteSnapshot) -> [IosCatalogEndpoint] {
+        let currentInput = snapshot.currentInputs.first
+        let currentOutput = snapshot.currentOutputs.first
+        let hasReceiver = hasReceiver(
+            currentOutputIsReceiver: snapshot.currentOutputs.contains { $0.portType == "Receiver" },
+            idiomIsPhone: snapshot.idiomIsPhone
+        )
+        let builtins = builtinEndpoints(hasReceiver: hasReceiver).map {
+            IosCatalogEndpoint(
+                id: $0.id,
+                name: $0.name,
+                routeClass: $0.routeClass,
+                isCapture: $0.isCapture,
+                pairId: $0.pairId,
+                formFactor: formFactor(routeClass: $0.routeClass),
+                osDefault: builtinIsOsDefault(
+                    routeClass: $0.routeClass,
+                    isCapture: $0.isCapture,
+                    inputPortType: currentInput?.portType,
+                    outputPortType: currentOutput?.portType
+                )
+            )
+        }
+        let fromInputs = snapshot.availableInputs.flatMap {
+            inputEndpoints($0, osDefault: $0.uid == currentInput?.uid)
+        }
+        let fromOutputs = snapshot.currentOutputs.compactMap {
+            outputEndpoint($0, osDefault: $0.uid == currentOutput?.uid)
+        }
+        return (fromInputs + fromOutputs).reduce(builtins, merging)
+    }
+
+    /// A capture row for a capture-capable accessory input, plus the paired
+    /// output row when the port is a Bluetooth HFP or LE port.
+    private static func inputEndpoints(
+        _ port: IosPortDescription,
+        osDefault: Bool
+    ) -> [IosCatalogEndpoint] {
+        let route = routeClass(portType: port.portType)
+        guard !isBuiltin(route), isCaptureCapableAccessory(portType: port.portType) else {
+            return []
+        }
+        let capture = accessoryEndpoint(port, route: route, capture: true, osDefault: osDefault)
+        guard impliesPairedOutput(portType: port.portType) else { return [capture] }
+        return [capture, accessoryEndpoint(port, route: route, capture: false, osDefault: false)]
+    }
+
+    private static func outputEndpoint(
+        _ port: IosPortDescription,
+        osDefault: Bool
+    ) -> IosCatalogEndpoint? {
+        let route = routeClass(portType: port.portType)
+        guard !isBuiltin(route) else { return nil }
+        return accessoryEndpoint(port, route: route, capture: false, osDefault: osDefault)
+    }
+
+    private static func accessoryEndpoint(
+        _ port: IosPortDescription,
+        route: String,
+        capture: Bool,
+        osDefault: Bool
+    ) -> IosCatalogEndpoint {
+        let pair = pairId(routeClass: route, uid: port.uid)
+        return IosCatalogEndpoint(
+            id: endpointId(routeClass: route, pairId: pair, capture: capture),
+            name: port.name,
+            routeClass: route,
+            isCapture: capture,
+            pairId: pair,
+            formFactor: formFactor(portType: port.portType),
+            osDefault: osDefault
+        )
+    }
+
+    /// The second half of a pair already listed: keep the longer name and mark
+    /// the pair the OS default when either half is.
+    private static func merging(
+        _ items: [IosCatalogEndpoint],
+        _ candidate: IosCatalogEndpoint
+    ) -> [IosCatalogEndpoint] {
+        guard let index = items.firstIndex(where: {
+            $0.pairId == candidate.pairId && $0.isCapture == candidate.isCapture
+        }) else {
+            return items + [candidate]
+        }
+        let existing = items[index]
+        let merged = IosCatalogEndpoint(
+            id: existing.id,
+            name: existing.name.count < candidate.name.count ? candidate.name : existing.name,
+            routeClass: existing.routeClass,
+            isCapture: existing.isCapture,
+            pairId: existing.pairId,
+            formFactor: existing.formFactor,
+            osDefault: existing.osDefault || candidate.osDefault
+        )
+        return items.enumerated().map { $0.offset == index ? merged : $0.element }
+    }
+
+    /// Bluetooth HFP and LE ports carry both directions, so an available input
+    /// of that type proves the device's output exists.
+    static func impliesPairedOutput(portType: String) -> Bool {
+        portType == "BluetoothHFP" || portType == "BluetoothLE"
+    }
+
+    /// Route class of an AVAudioSession port type (`AVAudioSession.Port.rawValue`).
+    public static func routeClass(portType: String) -> String {
+        switch portType {
+        case "MicrophoneBuiltIn", "Receiver":
+            return "handset"
+        case "Speaker":
+            return "speakerphone"
+        case "BluetoothHFP", "BluetoothA2DP", "BluetoothLE":
+            return "bluetooth"
+        case "CarAudio":
+            return "car"
+        default:
+            return "wired"
+        }
+    }
+
+    /// Pair key is the port UID hardware token, not the display name (issue #90).
+    public static func pairId(routeClass: String, uid: String) -> String {
+        switch routeClass {
+        case "handset", "speakerphone":
+            return routeClass
+        default:
+            return hardwarePairToken(uid: uid)
+        }
     }
 
     public static func catalogIds(
