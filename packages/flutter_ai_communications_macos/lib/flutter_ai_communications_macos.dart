@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
+import 'package:logging/logging.dart';
 
 import 'src/audio_backend.dart';
 import 'src/macos_camera_facing.dart';
@@ -39,6 +40,8 @@ final class FlutterAiCommunicationsMacos
   static void registerWith() {
     FlutterAiCommunicationsPlatform.instance = FlutterAiCommunicationsMacos();
   }
+
+  static final _log = Logger('FlutterAiCommunicationsMacos');
 
   final AudioBackend? _backend;
   final MethodChannelCommunicationsPlatform? _channel;
@@ -157,7 +160,16 @@ final class FlutterAiCommunicationsMacos
       _path.add(const CoverageHint.ok());
       _emitObserved(force: true);
       _deviceWatch ??= backend.deviceChanges.listen((_) {
-        _catalog.add(backend.enumerate());
+        List<Endpoint>? endpoints;
+        try {
+          endpoints = backend.enumerate();
+        } on Object catch (error, stack) {
+          // The route is pushed even when the catalog cannot be read.
+          _log.warning('enumerate failed on a device change', error, stack);
+        }
+        if (endpoints != null) {
+          _catalog.add(endpoints);
+        }
         _emitObserved();
       });
       backend.startDeviceWatch();
