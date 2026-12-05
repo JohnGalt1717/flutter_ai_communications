@@ -16,6 +16,7 @@ final class CommunicationsManager {
 
   final FlutterAiCommunicationsPlatform _basePlatform;
   late FlutterAiCommunicationsPlatform _platform = _basePlatform;
+  var _startsInFlight = 0;
   final CoverageSource _coverageSource;
   final Logger _logger;
   static const _resolver = PreferenceResolver();
@@ -43,7 +44,9 @@ final class CommunicationsManager {
     decorate,
   ) {
     final live = _session;
-    if ((live != null && !live.isStopped) || _preview != null) {
+    if ((live != null && !live.isStopped) ||
+        _preview != null ||
+        _startsInFlight > 0) {
       return false;
     }
     _platform = decorate == null ? _basePlatform : decorate(_basePlatform);
@@ -129,6 +132,48 @@ final class CommunicationsManager {
     bool cameraEnabled = true,
     bool muted = false,
   }) async {
+    _startsInFlight++;
+    try {
+      return await _start(
+        captureFormat: captureFormat,
+        playbackFormat: playbackFormat,
+        preference: preference,
+        bargeInPolicy: bargeInPolicy,
+        direction: direction,
+        purpose: purpose,
+        settings: settings,
+        cameraSend: cameraSend,
+        videoFormat: videoFormat,
+        cameraPreference: cameraPreference,
+        cameraId: cameraId,
+        videoProcessor: videoProcessor,
+        cameraEnabled: cameraEnabled,
+        muted: muted,
+      );
+    } finally {
+      _startsInFlight--;
+    }
+  }
+
+  Future<StartResult> _start({
+    AudioFormat? captureFormat,
+    AudioFormat? playbackFormat,
+    SessionPreference preference = const SessionPreference(),
+    BargeInPolicy bargeInPolicy = BargeInPolicy.local,
+    SessionDirection direction = SessionDirection.duplex,
+    String? purpose,
+    SessionSettings? settings,
+    bool cameraSend = false,
+    VideoFormat? videoFormat,
+    CameraPreference cameraPreference = const CameraPreference(),
+    String? cameraId,
+    VideoProcessor videoProcessor = const NoneVideoProcessor(),
+    bool cameraEnabled = true,
+    bool muted = false,
+  }) async {
+    // One adapter for the whole start: a swap or an override change between
+    // the awaits below cannot move it onto another device (ADR-0035).
+    final platform = _platform;
     final requestedPurpose = purpose;
     if (settings != null) {
       captureFormat ??= settings.captureFormat;
@@ -151,6 +196,7 @@ final class CommunicationsManager {
       'purpose': purpose,
       'cameraSend': cameraSend,
     });
+    final endpointOverride = platform.endpointOverride;
     final live = _session;
     if (live != null && !live.isStopping) {
       _log(PipelineLog.startAlreadyActive, {'purpose': live.purpose});
@@ -177,7 +223,7 @@ final class CommunicationsManager {
     if (direction.hasCapture) {
       final MicrophonePermission permission;
       try {
-        permission = await _platform.requestMicrophonePermission();
+        permission = await platform.requestMicrophonePermission();
       } catch (error, stack) {
         _logger.warning(
           PipelineLog.line(PipelineLog.permission, {'result': 'failed'}),
@@ -205,9 +251,9 @@ final class CommunicationsManager {
     late List<Endpoint> catalog;
     late final EndpointPreference resolvedPreference;
     late final PreferenceResolution resolution;
-    await _platform.beginCatalogObservation();
+    await platform.beginCatalogObservation();
     try {
-      catalog = await _platform.enumerateEndpoints();
+      catalog = await platform.enumerateEndpoints();
       _log(PipelineLog.catalog, {'count': catalog.length});
       resolvedPreference = preference.endpoints.isEmpty
           ? _boundPreference
@@ -215,7 +261,7 @@ final class CommunicationsManager {
       // An adapter's Endpoint override (ADR-0035) is an Explicit selection
       // taken before the saved ranking. A refusal is a failed start: the
       // ranking is never a fallback onto a device the override did not name.
-      final override = _platform.endpointOverride;
+      final override = endpointOverride;
       if (override != null && (direction.hasCapture || direction.hasPlayback)) {
         final pick = override.pick(
           catalog,
@@ -259,7 +305,7 @@ final class CommunicationsManager {
       if (direction.hasCapture || direction.hasPlayback) {
         final NativeGraphStart native;
         try {
-          native = await _platform.startNative(
+          native = await platform.startNative(
             captureId: direction.hasCapture
                 ? resolution.desired.captureId
                 : null,
@@ -288,18 +334,18 @@ final class CommunicationsManager {
         }
         // Observed capabilities: the idle catalog above predates them and the
         // Session is not yet listening for the platform's post-start push.
-        if (_platform.observesCapabilitiesAfterStart) {
-          catalog = await _platform.enumerateEndpoints();
+        if (platform.observesCapabilitiesAfterStart) {
+          catalog = await platform.enumerateEndpoints();
         }
       }
     } finally {
-      await _platform.endCatalogObservation();
+      await platform.endCatalogObservation();
     }
 
     var resolvedCameraId = cameraId;
     var cameraEnabledOut = cameraEnabled;
-    var videoSurface = _platform.lastVideoSurface;
-    var nativeVideo = _platform.lastNativeVideoFormat;
+    var videoSurface = platform.lastVideoSurface;
+    var nativeVideo = platform.lastNativeVideoFormat;
     String? videoReason;
     if (cameraSend) {
       final cameraResult = await _startCamera(

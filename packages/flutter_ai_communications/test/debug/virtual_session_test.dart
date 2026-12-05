@@ -31,16 +31,19 @@ void main() {
     FlutterAiCommunicationsPlatform.debugReset();
   });
 
-  FacDebugHandle install({FacEndpointOverride? override}) =>
-      FacDebugHarness.installWith(
-        manager,
-        debugMode: true,
-        register: (name, handler) => registered[name] = handler,
-        options: FacDebugOptions(
-          frameDuration: const Duration(milliseconds: 10),
-          override: override,
-        ),
-      )!;
+  FacDebugHandle install({
+    FacEndpointOverride? override,
+    bool tapRealSessions = false,
+  }) => FacDebugHarness.installWith(
+    manager,
+    debugMode: true,
+    register: (name, handler) => registered[name] = handler,
+    options: FacDebugOptions(
+      frameDuration: const Duration(milliseconds: 10),
+      override: override,
+      tapRealSessions: tapRealSessions,
+    ),
+  )!;
 
   /// A Session on the saved preference alone: the injected pair, listed in the
   /// normal Endpoint preference like any other device.
@@ -264,7 +267,7 @@ void main() {
     test(
       'real devices, the OS capture, and the tap beside the real render',
       () async {
-        final handle = install();
+        final handle = install(tapRealSessions: true);
         final session = await ready();
         final frames = <Uint8List>[];
         final sub = session.capture.listen(frames.add);

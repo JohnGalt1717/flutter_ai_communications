@@ -153,6 +153,10 @@ jobs:
       - name: Release build, marker search
         run: dart tool/debug_harness_guard.dart release
 
+      # MUST 21 forbids the harness in a profile build too: the same search.
+      - name: Profile build, marker search
+        run: dart tool/debug_harness_guard.dart profile
+
       # The same markers must be in the debug kernel, so a clean release
       # search is not a search that cannot find them.
       - name: Debug build, canary

@@ -186,17 +186,19 @@ void main() {
     test('a clip that does not fit, leaving the queue as it was', () {
       fakeAsync((async) {
         final source = InjectedCaptureSource(
-          maxQueued: const Duration(milliseconds: 280), // 14 frames.
+          maxQueued: const Duration(seconds: 1),
         );
         final sub = source.frames(edge).listen((_) {});
 
-        expect(source.inject(tonePcm()).accepted, isTrue);
-        expect(source.inject(tonePcm()).accepted, isTrue);
-        expect(source.queued, _frame * 10);
+        // One second is 50 frames: ten 100 ms clips fill it exactly.
+        for (var i = 0; i < 10; i++) {
+          expect(source.inject(tonePcm()).accepted, isTrue);
+        }
+        expect(source.queued, const Duration(seconds: 1));
 
         final over = source.inject(tonePcm());
         expect(over.outcome, FacInjectOutcome.queueFull);
-        expect(source.queued, _frame * 10);
+        expect(source.queued, const Duration(seconds: 1));
 
         source.clear();
         expect(source.queued, Duration.zero);

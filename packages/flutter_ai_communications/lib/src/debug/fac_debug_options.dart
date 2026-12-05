@@ -13,6 +13,7 @@ final class FacDebugOptions {
     this.renderName,
     this.override,
     this.lockOverride = false,
+    this.tapRealSessions = false,
     this.maxInlineBytes = defaultMaxInlineBytes,
     this.maxFileBytes = defaultMaxFileBytes,
     this.maxQueued = const Duration(seconds: 120),
@@ -33,6 +34,15 @@ final class FacDebugOptions {
 
   /// `ext.fac.playback` default bytes per call.
   static const defaultMaxPlaybackBytes = 256 * 1024;
+
+  /// Shortest frame an option can ask for.
+  static const minFrameDuration = Duration(milliseconds: 5);
+
+  /// Longest frame an option can ask for.
+  static const maxFrameDuration = Duration(milliseconds: 100);
+
+  /// Ceiling no option can raise: queued injected audio.
+  static const hardMaxQueued = Duration(seconds: 120);
 
   /// Ceiling no option can raise: decoded inline bytes.
   static const hardMaxInlineBytes = 1024 * 1024;
@@ -68,16 +78,22 @@ final class FacDebugOptions {
   /// change with `locked`, so a host that starts virtual-only keeps it.
   final bool lockOverride;
 
+  /// Whether the Playback tap also records a Session on real devices. Off by
+  /// default: only a Session on the injected Endpoints is recorded.
+  final bool tapRealSessions;
+
   /// Largest decoded inline `data` payload. Clamped to [hardMaxInlineBytes].
   final int maxInlineBytes;
 
   /// Largest file read. Clamped to [hardMaxFileBytes].
   final int maxFileBytes;
 
-  /// The most injected audio the source queues.
+  /// The most injected audio the source queues. Clamped to one second up to
+  /// [hardMaxQueued].
   final Duration maxQueued;
 
-  /// Time one capture frame covers.
+  /// Time one capture frame covers. Clamped to [minFrameDuration] up to
+  /// [maxFrameDuration].
   final Duration frameDuration;
 
   /// Bytes the Playback tap keeps. Clamped to [hardPlaybackCapacity].
@@ -90,4 +106,18 @@ final class FacDebugOptions {
   /// Most calls per second across every `ext.fac.*` extension. Excess calls are
   /// refused with `rateLimited`.
   final int maxCallsPerSecond;
+
+  /// [frameDuration] inside [minFrameDuration] and [maxFrameDuration].
+  Duration get effectiveFrameDuration => frameDuration < minFrameDuration
+      ? minFrameDuration
+      : frameDuration > maxFrameDuration
+      ? maxFrameDuration
+      : frameDuration;
+
+  /// [maxQueued] inside one second and [hardMaxQueued].
+  Duration get effectiveMaxQueued => maxQueued < const Duration(seconds: 1)
+      ? const Duration(seconds: 1)
+      : maxQueued > hardMaxQueued
+      ? hardMaxQueued
+      : maxQueued;
 }

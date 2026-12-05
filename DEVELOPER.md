@@ -103,7 +103,7 @@ Debug builds only. The example installs it with `if (kDebugMode) FacDebugHarness
 | `ext.fac.playback` | `offset=<n> max=<n>` reads what the Session played; `clear=true`. |
 | `ext.fac.override` | `virtualOnly=true`, `capture=<id or name> render=<id or name>`, or `clear=true`. |
 
-`dart tool/debug_harness_guard.dart source` checks the sources in seconds; `release` builds the example for Linux in release and searches the AOT output for `tool/debug_harness_markers.txt`; `canary` needs the debug build. Linux runner check: [`.agents/workflows/debug-harness-linux-check.md`](.agents/workflows/debug-harness-linux-check.md).
+`dart tool/debug_harness_guard.dart source` checks the sources in seconds; `release` and `profile` build the example for Linux in that mode and search the AOT output for `tool/debug_harness_markers.txt`; `canary` needs the debug build. Linux runner check: [`.agents/workflows/debug-harness-linux-check.md`](.agents/workflows/debug-harness-linux-check.md).
 
 ## Tests
 

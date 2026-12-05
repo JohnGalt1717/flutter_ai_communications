@@ -27,3 +27,9 @@ fileInjectionOff
 directoryMissing
 badBase64
 sourceActive
+fac.debug
+isSafeInjectName
+notInstalled
+rateLimited
+_NoCaptureSource
+_Extensions

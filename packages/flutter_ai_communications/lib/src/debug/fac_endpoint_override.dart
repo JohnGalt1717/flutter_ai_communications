@@ -13,7 +13,10 @@ import 'debug_endpoints.dart';
 /// [virtualOnly] fails closed: only the two injected Endpoints exist for the
 /// Session, so nothing real is opened. The real catalog is hidden, the saved
 /// ranking cannot reach it, and a start that cannot be met by the injected
-/// Endpoints is refused, not run on a real device.
+/// Endpoints is refused, not run on a real device. The camera and the screen
+/// are shut too: no catalog, no permission, no graph. The override a start
+/// began with is the one it keeps, and an adapter that skipped the OS
+/// microphone permission for it refuses every real start until that start ends.
 final class FacEndpointOverride implements EndpointOverride {
   /// An override naming [capture] and/or [render].
   const FacEndpointOverride({

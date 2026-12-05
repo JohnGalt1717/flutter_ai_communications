@@ -83,6 +83,10 @@ abstract final class FacDebugHarness {
 
   static final Logger _log = Logger('fac.debug');
   static final Map<String, FacExtensionHandler> _vmHandlers = {};
+
+  /// Names dart:developer already holds. It refuses a second registration, so
+  /// this outlives [uninstall]; only the handlers are dropped.
+  static final Set<String> _vmRegistered = {};
   static CommunicationsManager? _manager;
   static FacDebugHandle? _handle;
 
@@ -118,19 +122,21 @@ abstract final class FacDebugHarness {
     required FacExtensionRegistrar register,
     FacDebugOptions options = const FacDebugOptions(),
   }) {
-    if (!debugMode || !options.enabled) {
+    // kDebugMode first: outside a debug build nothing here is reachable, even
+    // from a caller that passes debugMode true (MUST 21).
+    if (!kDebugMode || !debugMode || !options.enabled) {
       return null;
     }
     if (!uninstall()) {
       return null;
     }
     final source = InjectedCaptureSource(
-      frameDuration: options.frameDuration,
-      maxQueued: options.maxQueued,
+      frameDuration: options.effectiveFrameDuration,
+      maxQueued: options.effectiveMaxQueued,
     );
     final playback = PlaybackTap(
-      capacity: math.min(
-        options.playbackCapacity,
+      capacity: options.playbackCapacity.clamp(
+        1,
         FacDebugOptions.hardPlaybackCapacity,
       ),
     );
@@ -143,6 +149,7 @@ abstract final class FacDebugHarness {
         captureName: options.captureName,
         renderName: options.renderName,
         initialOverride: options.override,
+        tapRealSessions: options.tapRealSessions,
       ),
     );
     if (!decorated) {
@@ -185,11 +192,13 @@ abstract final class FacDebugHarness {
     unawaited(handle._platform.dispose());
     _manager = null;
     _handle = null;
+    // The VM extensions stay registered and answer notInstalled.
+    _vmHandlers.clear();
     return true;
   }
 
   static void _registerWithVm(String name, FacExtensionHandler handler) {
-    final known = _vmHandlers.containsKey(name);
+    final known = !_vmRegistered.add(name);
     _vmHandlers[name] = handler;
     if (!known) {
       // dart:developer refuses a second registration of a name, so a second
@@ -248,10 +257,18 @@ final class _Extensions {
 
   InjectedCaptureSource get _source => _handle.source;
 
+  /// Whether this is still the installed harness. After [FacDebugHarness.uninstall]
+  /// a registrar that kept the handler (a test's, or an old install's) must not
+  /// answer for a detached decorator.
+  bool get _attached => identical(FacDebugHarness.current, _handle);
+
   Future<developer.ServiceExtensionResponse> info(
     String method,
     Map<String, String> params,
   ) async {
+    if (!_attached) {
+      return _fail('notInstalled');
+    }
     if (!_allowCall()) {
       return _refuse('info', 'rateLimited');
     }
@@ -289,6 +306,9 @@ final class _Extensions {
     String method,
     Map<String, String> params,
   ) async {
+    if (!_attached) {
+      return _fail('notInstalled');
+    }
     params = _own(params);
     if (!_allowCall()) {
       return _refuse('override', 'rateLimited');
@@ -336,6 +356,9 @@ final class _Extensions {
     String method,
     Map<String, String> params,
   ) async {
+    if (!_attached) {
+      return _fail('notInstalled');
+    }
     params = _own(params);
     if (!_allowCall()) {
       return _refuse('playback', 'rateLimited');
@@ -384,6 +407,9 @@ final class _Extensions {
     String method,
     Map<String, String> params,
   ) async {
+    if (!_attached) {
+      return _fail('notInstalled');
+    }
     params = _own(params);
     if (!_allowCall()) {
       return _refuse('inject', 'rateLimited');

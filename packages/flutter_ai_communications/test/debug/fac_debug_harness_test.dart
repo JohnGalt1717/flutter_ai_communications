@@ -336,13 +336,18 @@ void main() {
 
     test('answers queueFull when the clip does not fit', () async {
       final source = install(
-        options: const FacDebugOptions(maxQueued: Duration(milliseconds: 120)),
+        options: const FacDebugOptions(
+          maxQueued: Duration(seconds: 1),
+          maxCallsPerSecond: 1000,
+        ),
       ).source;
       final clip = base64.encode(tonePcm());
 
-      expect((await inject({'data': clip}))['ok'], isTrue);
+      for (var i = 0; i < 10; i++) {
+        expect((await inject({'data': clip}))['ok'], isTrue);
+      }
       expect(await inject({'data': clip}), {'ok': false, 'code': 'queueFull'});
-      expect(source.queued, const Duration(milliseconds: 100));
+      expect(source.queued, const Duration(seconds: 1));
     });
   });
 

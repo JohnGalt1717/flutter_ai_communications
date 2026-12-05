@@ -7,10 +7,12 @@
 //   dart tool/debug_harness_guard.dart release [--skip-build]
 //       builds the example for Linux in RELEASE, then fails when the AOT
 //       output holds any marker; control strings prove the search can read it
+//   dart tool/debug_harness_guard.dart profile [--skip-build]
+//       the same search over a PROFILE build: MUST 21 forbids the harness there
 //   dart tool/debug_harness_guard.dart canary [--skip-build]
 //       builds (or reads) the example's debug build and fails unless every
 //       harness marker is found in its kernel: the search can find a marker
-//   dart tool/debug_harness_guard.dart all                source, selftest, release, canary
+//   dart tool/debug_harness_guard.dart all                source, selftest, release, profile, canary
 //
 // Run from the repository root. The marker list is tool/debug_harness_markers.txt.
 // Exit 0 clean, 1 a finding, 2 usage or environment.
@@ -49,18 +51,29 @@ Future<int> run(List<String> args) async {
     case 'selftest':
       findings.addAll(selfTest());
     case 'release':
-      findings.addAll(await checkRelease(root, skipBuild: skipBuild));
+      findings.addAll(
+        await checkAot(root, mode: 'release', skipBuild: skipBuild),
+      );
+    case 'profile':
+      findings.addAll(
+        await checkAot(root, mode: 'profile', skipBuild: skipBuild),
+      );
     case 'canary':
       findings.addAll(await checkCanary(root, skipBuild: skipBuild));
     case 'all':
       findings.addAll(checkSource(root));
       findings.addAll(selfTest());
-      findings.addAll(await checkRelease(root, skipBuild: skipBuild));
+      findings.addAll(
+        await checkAot(root, mode: 'release', skipBuild: skipBuild),
+      );
+      findings.addAll(
+        await checkAot(root, mode: 'profile', skipBuild: skipBuild),
+      );
       findings.addAll(await checkCanary(root, skipBuild: skipBuild));
     default:
       stderr.writeln(
         'Usage: debug_harness_guard.dart source | selftest | '
-        'release [--skip-build] | canary [--skip-build] | all',
+        'release [--skip-build] | profile [--skip-build] | canary [--skip-build] | all',
       );
       return 2;
   }
@@ -232,15 +245,26 @@ List<String> checkSource(Directory root) {
         .split('\n')
         .where((l) => l.contains('FacDebugHarness'))
         .toList();
+    // The whole statement is one line: `if (kDebugMode) FacDebugHarness.install(
+    // ...);` with nothing before the `if`, nothing but a comment after the `;`,
+    // and a bare `kDebugMode` condition (no `||`, no `&&`, no `!`).
     final guarded = RegExp(
-      r'kDebugMode[^;]*FacDebugHarness\s*\.\s*install\s*\(',
+      r'^\s*if \(kDebugMode\) FacDebugHarness\.install\([^;{}]*\);\s*(//.*)?$',
     );
-    if (lines.length != 1 || !guarded.hasMatch(lines.single)) {
+    final mentions = 'FacDebugHarness'.allMatches(host).length;
+    if (lines.length != 1 || mentions != 1 || !guarded.hasMatch(lines.single)) {
       findings.add(
-        '$hostFile must call FacDebugHarness exactly once, on one line that '
-        'starts with kDebugMode; found ${lines.length}: '
-        '${lines.map((l) => l.trim()).join(' | ')}',
+        '$hostFile must hold exactly one FacDebugHarness statement, the whole '
+        'of it `if (kDebugMode) FacDebugHarness.install(...);` on one line '
+        '(starts with kDebugMode, one `;`); found ${lines.length} line(s), '
+        '$mentions mention(s): ${lines.map((l) => l.trim()).join(' | ')}',
       );
+    }
+  }
+  // installWith takes the build mode as an argument and is for tests only.
+  for (final f in files.where((f) => !_inDebugFolder(f) && !_isTest(f))) {
+    if (text[f]!.contains('installWith')) {
+      findings.add('$f calls installWith; only tests may');
     }
   }
 
@@ -273,6 +297,16 @@ List<String> checkSource(Directory root) {
     findings.add(
       '${debugFolder}fac_debug_harness.dart: install must return before '
       'anything else unless kDebugMode',
+    );
+  }
+  if (entry == null ||
+      !RegExp(
+        r'static FacDebugHandle\? installWith\([\s\S]*?\}\)\s*\{[\s\S]*?'
+        r'if \(!kDebugMode \|\| !debugMode',
+      ).hasMatch(entry)) {
+    findings.add(
+      '${debugFolder}fac_debug_harness.dart: installWith must test kDebugMode '
+      'itself (`if (!kDebugMode || !debugMode ...`), not only its argument',
     );
   }
   for (final m in RegExp(
@@ -408,8 +442,9 @@ Directory? _bundle(Directory root, String mode) {
   return null;
 }
 
-Future<List<String>> checkRelease(
+Future<List<String>> checkAot(
   Directory root, {
+  required String mode,
   required bool skipBuild,
 }) async {
   final findings = <String>[];
@@ -422,20 +457,20 @@ Future<List<String>> checkRelease(
       'flutter',
       'build',
       'linux',
-      '--release',
+      '--$mode',
     ], '${root.path}/$exampleDir');
     if (code != 0) {
-      return ['flutter build linux --release failed with exit code $code'];
+      return ['flutter build linux --$mode failed with exit code $code'];
     }
   }
-  final bundle = _bundle(root, 'release');
+  final bundle = _bundle(root, mode);
   if (bundle == null) {
-    return ['no release bundle under $exampleDir/build/linux'];
+    return ['no $mode bundle under $exampleDir/build/linux'];
   }
   final app = File('${bundle.path}/lib/libapp.so');
   final runner = File('${bundle.path}/$examplePubspecName');
   if (!app.existsSync()) {
-    return ['release output has no lib/libapp.so (the AOT snapshot)'];
+    return ['$mode output has no lib/libapp.so (the AOT snapshot)'];
   }
   final haystacks = {
     'lib/libapp.so': _latin1(app),
@@ -446,7 +481,7 @@ Future<List<String>> checkRelease(
     stdout.writeln('control $control in libapp.so: $found');
     if (found == 0) {
       findings.add(
-        'control "$control" is not in the release AOT output: the search '
+        'control "$control" is not in the $mode AOT output: the search '
         'cannot be trusted',
       );
     }
@@ -454,9 +489,9 @@ Future<List<String>> checkRelease(
   for (final marker in markers) {
     var total = 0;
     haystacks.forEach((name, text) => total += countOccurrences(text, marker));
-    stdout.writeln('release marker $marker: $total');
+    stdout.writeln('$mode marker $marker: $total');
     if (total > 0) {
-      findings.add('release output contains marker "$marker" $total time(s)');
+      findings.add('$mode output contains marker "$marker" $total time(s)');
     }
   }
   return findings;
@@ -537,6 +572,16 @@ abstract final class FacDebugHarness {
     }
     register('ext.fac.inject');
   }
+
+  static FacDebugHandle? installWith(
+    CommunicationsManager manager, {
+    required bool debugMode,
+  }) {
+    if (!kDebugMode || !debugMode) {
+      return null;
+    }
+    return null;
+  }
 }
 ''',
       debugLibrary: "library;\n\nexport 'src/debug/fac_debug_harness.dart';\n",
@@ -595,6 +640,67 @@ void main() {
           "import 'package:flutter_ai_communications/debug.dart';\n"
           'void main() { FacDebugHarness.install(manager); }\n',
     }, 'starts with kDebugMode');
+    expectFinding('installWith that trusts its argument', {
+      '${debugFolder}fac_debug_harness.dart': '''
+abstract final class FacDebugHarness {
+  static void install(
+    CommunicationsManager manager, {
+    FacDebugOptions options = const FacDebugOptions(),
+  }) {
+    if (!kDebugMode) {
+      return;
+    }
+    register('ext.fac.inject');
+  }
+
+  static FacDebugHandle? installWith(
+    CommunicationsManager manager, {
+    required bool debugMode,
+  }) {
+    if (!debugMode) {
+      return null;
+    }
+    return null;
+  }
+}
+''',
+    }, 'installWith must test kDebugMode');
+    expectFinding('a kDebugMode || x condition', {
+      hostFile:
+          "import 'package:flutter_ai_communications/debug.dart';\n"
+          'void main() { if (kDebugMode || other) FacDebugHarness.install(m); }\n',
+    }, 'must hold exactly one');
+    expectFinding('a second harness statement on the guarded line', {
+      hostFile:
+          "import 'package:flutter_ai_communications/debug.dart';\n"
+          'void main() {\n'
+          '  if (kDebugMode) FacDebugHarness.install(m); FacDebugHarness.install(m);\n'
+          '}\n',
+    }, 'must hold exactly one');
+    expectFinding('a harness statement before the guarded one', {
+      hostFile:
+          "import 'package:flutter_ai_communications/debug.dart';\n"
+          'void main() {\n'
+          '  FacDebugHarness.uninstall();\n'
+          '  if (kDebugMode) FacDebugHarness.install(m);\n'
+          '}\n',
+    }, 'must hold exactly one');
+    expectFinding('a braced guard that is not one statement', {
+      hostFile:
+          "import 'package:flutter_ai_communications/debug.dart';\n"
+          'void main() { if (kDebugMode) { FacDebugHarness.install(m); } }\n',
+    }, 'must hold exactly one');
+    expectFinding('installWith in the host', {
+      hostFile:
+          "import 'package:flutter_ai_communications/debug.dart';\n"
+          'void main() {\n'
+          '  if (kDebugMode) FacDebugHarness.installWith(m, debugMode: true);\n'
+          '}\n',
+    }, 'installWith');
+    expectFinding('installWith in another lib', {
+      'packages/flutter_ai_communications/lib/other.dart':
+          'void f() => x.installWith(m);\n',
+    }, 'calls installWith');
     expectFinding('a profile-mode inversion', {
       '${debugFolder}extra.dart': 'final x = kProfileMode;\n',
     }, 'kProfileMode');

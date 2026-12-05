@@ -21,8 +21,8 @@ import 'playback_tap.dart';
 /// nothing real is opened, the capture frames come from the
 /// [InjectedCaptureSource], and the played bytes go to the [PlaybackTap].
 ///
-/// Any other Session reaches the real adapter unchanged, with the tap beside
-/// it. Fails closed: a start that mixes an injected Endpoint with a real one,
+/// Any other Session reaches the real adapter unchanged; the tap sits beside
+/// it only when [tapRealSessions] is on. Fails closed: a start that mixes an injected Endpoint with a real one,
 /// or any start under [FacEndpointOverride.virtualOnly] that is not entirely
 /// injected, is `unavailable` and never reaches the real adapter.
 final class DebugEndpointPlatform extends ForwardingPlatform {
@@ -34,6 +34,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     this.captureName,
     this.renderName,
     FacEndpointOverride? initialOverride,
+    this.tapRealSessions = false,
   }) : _override = initialOverride;
 
   static final Logger _log = Logger('fac.debug');
@@ -43,6 +44,10 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
 
   /// The record of played bytes.
   final PlaybackTap tap;
+
+  /// Whether a Session on real devices also feeds the [tap]. Off by default:
+  /// only a Session on the injected Endpoints is recorded.
+  final bool tapRealSessions;
 
   /// Display name of the injected microphone, or null for its id.
   final String? captureName;
@@ -54,6 +59,11 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       StreamController<void>.broadcast();
   FacEndpointOverride? _override;
   var _virtual = false;
+
+  /// A start skipped the OS microphone permission because virtual-only was on
+  /// when it asked. Until that start ends, no real device may open, whatever
+  /// the override says by then.
+  var _permissionSkipped = false;
   String? _captureId;
   String? _renderId;
   AudioFormat? _playbackFormat;
@@ -110,6 +120,8 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
 
   @override
   Future<void> endCatalogObservation() async {
+    // Every start ends here, after its native start: the skip is spent.
+    _permissionSkipped = false;
     if (!_virtualOnly) {
       await inner.endCatalogObservation();
     }
@@ -149,10 +161,12 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   );
 
   @override
-  Future<MicrophonePermission> requestMicrophonePermission() async =>
-      _virtualOnly
-      ? MicrophonePermission.granted
-      : inner.requestMicrophonePermission();
+  Future<MicrophonePermission> requestMicrophonePermission() async {
+    _permissionSkipped = _virtualOnly;
+    return _permissionSkipped
+        ? MicrophonePermission.granted
+        : inner.requestMicrophonePermission();
+  }
 
   @override
   Future<NativeGraphStart> startNative({
@@ -165,7 +179,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     final anyVirtual =
         FacDebugEndpoints.isVirtual(captureId) ||
         FacDebugEndpoints.isVirtual(renderId);
-    if (!anyVirtual && !_virtualOnly) {
+    if (!anyVirtual && !_virtualOnly && !_permissionSkipped) {
       _virtual = false;
       return inner.startNative(
         captureId: captureId,
@@ -240,10 +254,12 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
 
   @override
   Future<void> play(Uint8List bytes) async {
-    tap.add(
-      bytes,
-      _virtual ? _playbackFormat : inner.lastNativeFormats.playback,
-    );
+    if (_virtual || tapRealSessions) {
+      tap.add(
+        bytes,
+        _virtual ? _playbackFormat : inner.lastNativeFormats.playback,
+      );
+    }
     if (_virtual) {
       return;
     }
@@ -284,6 +300,69 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     }
     await inner.selectEndpoints(captureId: captureId, renderId: renderId);
   }
+
+  // Virtual-only also keeps the camera and the screen shut: no permission is
+  // asked, no catalog is read, no graph starts. Values, never exceptions.
+  @override
+  Future<List<CameraEndpoint>> enumerateCameras() async =>
+      _virtualOnly ? const [] : inner.enumerateCameras();
+
+  @override
+  Stream<List<CameraEndpoint>> get cameraCatalog => _virtualOnly
+      ? Stream.value(const <CameraEndpoint>[])
+      : inner.cameraCatalog;
+
+  @override
+  Future<CameraPermission> requestCameraPermission() async =>
+      _virtualOnly ? CameraPermission.denied : inner.requestCameraPermission();
+
+  @override
+  Future<NativeGraphStart> startCameraNative({
+    String? cameraId,
+    VideoFormat? videoFormat,
+    bool enabled = true,
+    bool muted = false,
+  }) async => _virtualOnly
+      ? NativeGraphStart.unavailable
+      : inner.startCameraNative(
+          cameraId: cameraId,
+          videoFormat: videoFormat,
+          enabled: enabled,
+          muted: muted,
+        );
+
+  @override
+  Future<List<ScreenSource>> enumerateScreenSources() async =>
+      _virtualOnly ? const [] : inner.enumerateScreenSources();
+
+  @override
+  Stream<List<ScreenSource>> get screenSourceCatalog => _virtualOnly
+      ? Stream.value(const <ScreenSource>[])
+      : inner.screenSourceCatalog;
+
+  @override
+  Future<ScreenPermission> requestScreenPermission() async =>
+      _virtualOnly ? ScreenPermission.denied : inner.requestScreenPermission();
+
+  @override
+  Future<NativeGraphStart> beginScreenPickNative() async => _virtualOnly
+      ? NativeGraphStart.unavailable
+      : inner.beginScreenPickNative();
+
+  @override
+  Future<NativeGraphStart> startScreenShareNative({
+    required String sourceId,
+    bool includeSystemAudio = false,
+    bool cursor = true,
+    bool motion = false,
+  }) async => _virtualOnly
+      ? NativeGraphStart.unavailable
+      : inner.startScreenShareNative(
+          sourceId: sourceId,
+          includeSystemAudio: includeSystemAudio,
+          cursor: cursor,
+          motion: motion,
+        );
 
   @override
   Stream<OsRouteChange> get osRouteChanges =>

@@ -29,7 +29,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// text (ADR-0005); the example supplies it, for debug builds only.
 ///
 /// `--dart-define=FAC_DEBUG_VIRTUAL_ONLY=true` starts virtual-only and locks it,
-/// so a run opens no real device. A define can only narrow: it cannot turn the
+/// so a run opens no real audio device, camera or screen. A define can only narrow: it cannot turn the
 /// harness on, only `kDebugMode` and the one call below do.
 const _virtualOnly = bool.fromEnvironment('FAC_DEBUG_VIRTUAL_ONLY');
 const _debugOptions = FacDebugOptions(

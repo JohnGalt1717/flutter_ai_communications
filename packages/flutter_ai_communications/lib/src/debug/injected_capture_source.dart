@@ -51,16 +51,33 @@ final class InjectedCaptureSource implements CaptureSource {
   /// Creates a source that ticks every [frameDuration] and holds at most
   /// [maxQueued] of injected audio.
   InjectedCaptureSource({
-    this.frameDuration = const Duration(milliseconds: 20),
-    this.maxQueued = const Duration(seconds: 120),
+    Duration frameDuration = const Duration(milliseconds: 20),
+    Duration maxQueued = const Duration(seconds: 120),
     Logger? logger,
-  }) : _logger = logger ?? Logger('fac.debug');
+  }) : frameDuration = _clamp(
+         frameDuration,
+         const Duration(milliseconds: 5),
+         const Duration(milliseconds: 100),
+       ),
+       maxQueued = _clamp(
+         maxQueued,
+         const Duration(seconds: 1),
+         const Duration(seconds: 120),
+       ),
+       _logger = logger ?? Logger('fac.debug');
 
-  /// Time one frame covers. A real microphone delivers 10 to 20 ms frames, and
+  static Duration _clamp(Duration value, Duration low, Duration high) =>
+      value < low
+      ? low
+      : value > high
+      ? high
+      : value;
+
+  /// Time one frame covers, 5 to 100 ms. A real microphone delivers 10 to 20 ms frames, and
   /// this source never leaves a longer gap while a Session reads it.
   final Duration frameDuration;
 
-  /// The most injected audio the queue holds.
+  /// The most injected audio the queue holds, one to 120 seconds.
   final Duration maxQueued;
 
   final Logger _logger;
