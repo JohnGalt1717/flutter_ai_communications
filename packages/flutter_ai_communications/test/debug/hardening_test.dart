@@ -1301,6 +1301,29 @@ void main() {
     });
   });
 
+  test('a latched Session never takes the real start branch', () async {
+    final d = DebugEndpointPlatform(
+      platform,
+      source: InjectedCaptureSource(),
+      tap: PlaybackTap(),
+      initialOverride: const FacEndpointOverride.virtualOnly(),
+    );
+    d.beginSessionStart(); // Latches closed: virtual-only is on.
+    d.setOverride(null); // A Session is live, so the latch stays.
+    // The OS is asked for real now, so the permission token is a real grant.
+    await d.requestMicrophonePermission();
+    expect(platform.permissionRequests, 1);
+
+    final native = await d.startNative(
+      captureId: 'speaker-in',
+      renderId: 'speaker-out',
+    );
+
+    expect(native, NativeGraphStart.unavailable);
+    expect(platform.startNativeCalls, 0);
+    d.endSessionStart(attached: false);
+  });
+
   test(
     'a failed catalog re-read after the native start does not strand the graph',
     () async {

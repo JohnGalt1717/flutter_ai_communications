@@ -243,7 +243,10 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     // One start, one permission: the token is spent here whatever happens.
     final granted = _micGranted;
     _micGranted = false;
-    if (!anyVirtual && !_virtualOnly && (captureId == null || granted)) {
+    if (!anyVirtual &&
+        !_virtualOnly &&
+        !_latchedClosed &&
+        (captureId == null || granted)) {
       _virtual = false;
       final started = await inner.startNative(
         captureId: captureId,

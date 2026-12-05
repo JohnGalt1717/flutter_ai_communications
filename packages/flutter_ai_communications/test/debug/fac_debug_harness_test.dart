@@ -7,6 +7,7 @@ import 'package:flutter_ai_communications/flutter_ai_communications.dart';
 import 'package:flutter_ai_communications_test_support/flutter_ai_communications_test_support.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'manual_clock.dart';
 import 'pcm_fixtures.dart';
 
 bool isInjectedEndpoint(Endpoint endpoint) =>
@@ -21,6 +22,7 @@ void main() {
   late FakeCommunicationsPlatform platform;
   late CommunicationsManager manager;
   late Map<String, FacExtensionHandler> registered;
+  late ManualClock clock;
 
   void register(String name, FacExtensionHandler handler) =>
       registered[name] = handler;
@@ -31,6 +33,7 @@ void main() {
     FlutterAiCommunicationsPlatform.instance = platform;
     manager = CommunicationsManager(platform: platform);
     registered = {};
+    clock = ManualClock();
   });
 
   tearDown(() async {
@@ -54,11 +57,19 @@ void main() {
   /// An installed harness whose source a Session is reading, without starting
   /// a Session.
   FacDebugHandle install({FacDebugOptions? options}) {
+    final effective = options ?? const FacDebugOptions();
     final handle = FacDebugHarness.installWith(
       manager,
       debugMode: true,
       register: register,
-      options: options ?? const FacDebugOptions(),
+      options: effective,
+      // Frames and the rate window move only when the test says so.
+      source: InjectedCaptureSource(
+        frameDuration: effective.effectiveFrameDuration,
+        maxQueued: effective.effectiveMaxQueued,
+        periodic: clock.periodic,
+      ),
+      clock: () => clock.now,
     )!;
     handle.source.frames(AudioFormat.pcm16le24k).listen((_) {});
     return handle;
@@ -636,6 +647,33 @@ void main() {
       expect(replies.take(4).every((r) => r['ok'] == true), isTrue);
       expect(replies[4], {'ok': false, 'code': 'rateLimited'});
       expect(replies[5], {'ok': false, 'code': 'rateLimited'});
+    });
+  });
+
+  group('the clocks the tests hold', () {
+    test('a frame tick drains exactly one frame', () async {
+      final source = install().source;
+      await inject({'data': base64.encode(tonePcm())});
+      expect(source.queued, const Duration(milliseconds: 100));
+
+      clock.tick();
+      expect(source.queued, const Duration(milliseconds: 80));
+      clock.tick(4);
+      expect(source.queued, Duration.zero);
+    });
+
+    test('the rate window frees after a second', () async {
+      install(options: const FacDebugOptions(maxCallsPerSecond: 2));
+
+      expect((await call(FacDebugHarness.infoExtension, {}))['ok'], isTrue);
+      expect((await call(FacDebugHarness.infoExtension, {}))['ok'], isTrue);
+      expect(await call(FacDebugHarness.infoExtension, {}), {
+        'ok': false,
+        'code': 'rateLimited',
+      });
+
+      clock.now = const Duration(milliseconds: 1100);
+      expect((await call(FacDebugHarness.infoExtension, {}))['ok'], isTrue);
     });
   });
 

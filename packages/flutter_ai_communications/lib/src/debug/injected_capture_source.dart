@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 import 'package:logging/logging.dart';
@@ -54,7 +55,9 @@ final class InjectedCaptureSource implements CaptureSource {
     Duration frameDuration = const Duration(milliseconds: 20),
     Duration maxQueued = const Duration(seconds: 120),
     Logger? logger,
-  }) : frameDuration = _clamp(
+    @visibleForTesting Timer Function(Duration, void Function(Timer))? periodic,
+  }) : _periodic = periodic ?? Timer.periodic,
+       frameDuration = _clamp(
          frameDuration,
          const Duration(milliseconds: 5),
          const Duration(milliseconds: 100),
@@ -81,6 +84,9 @@ final class InjectedCaptureSource implements CaptureSource {
   final Duration maxQueued;
 
   final Logger _logger;
+
+  /// The frame clock. A test passes one it fires by hand.
+  final Timer Function(Duration, void Function(Timer)) _periodic;
   final ListQueue<Uint8List> _frames = ListQueue<Uint8List>();
 
   StreamController<Uint8List>? _controller;
@@ -125,7 +131,7 @@ final class InjectedCaptureSource implements CaptureSource {
     late final StreamController<Uint8List> controller;
     controller = StreamController<Uint8List>(
       onListen: () {
-        _timer = Timer.periodic(frameDuration, (_) => _tick(controller));
+        _timer = _periodic(frameDuration, (_) => _tick(controller));
       },
       onCancel: () {
         if (identical(_controller, controller)) {

@@ -121,6 +121,8 @@ abstract final class FacDebugHarness {
     required bool debugMode,
     required FacExtensionRegistrar register,
     FacDebugOptions options = const FacDebugOptions(),
+    InjectedCaptureSource? source,
+    Duration Function()? clock,
   }) {
     // kDebugMode first: outside a debug build nothing here is reachable, even
     // from a caller that passes debugMode true (MUST 21).
@@ -130,10 +132,12 @@ abstract final class FacDebugHarness {
     if (!uninstall()) {
       return null;
     }
-    final source = InjectedCaptureSource(
-      frameDuration: options.effectiveFrameDuration,
-      maxQueued: options.effectiveMaxQueued,
-    );
+    final injected =
+        source ??
+        InjectedCaptureSource(
+          frameDuration: options.effectiveFrameDuration,
+          maxQueued: options.effectiveMaxQueued,
+        );
     final playback = PlaybackTap(
       capacity: options.playbackCapacity.clamp(
         1,
@@ -144,7 +148,7 @@ abstract final class FacDebugHarness {
     final decorated = manager.decoratePlatform(
       (inner) => platform = DebugEndpointPlatform(
         inner,
-        source: source,
+        source: injected,
         tap: playback,
         captureName: options.captureName,
         renderName: options.renderName,
@@ -154,14 +158,14 @@ abstract final class FacDebugHarness {
     );
     if (!decorated) {
       _log.warning('not installed: a Session or Camera preview is live');
-      source.dispose();
+      injected.dispose();
       playback.dispose();
       return null;
     }
-    final handle = FacDebugHandle._(source, playback, platform);
+    final handle = FacDebugHandle._(injected, playback, platform);
     _manager = manager;
     _handle = handle;
-    final extensions = _Extensions(manager, handle, options);
+    final extensions = _Extensions(manager, handle, options, clock);
     register(injectExtension, extensions.inject);
     register(playbackExtension, extensions.readPlayback);
     register(overrideExtension, extensions.setOverride);
@@ -220,8 +224,13 @@ developer.ServiceExtensionResponse _fail(String code) =>
     _result({'ok': false, 'code': code});
 
 final class _Extensions {
-  _Extensions(this._manager, this._handle, this._options)
-    : _maxInline = math.min(
+  _Extensions(
+    this._manager,
+    this._handle,
+    this._options,
+    Duration Function()? clock,
+  ) : _now = clock ?? _wallClock(),
+      _maxInline = math.min(
         _options.maxInlineBytes,
         FacDebugOptions.hardMaxInlineBytes,
       ),
@@ -253,7 +262,13 @@ final class _Extensions {
   final int _maxInline;
   final int _maxFile;
   final int _maxPlayback;
-  final Queue<Stopwatch> _calls = Queue<Stopwatch>();
+  final Duration Function() _now;
+  final Queue<Duration> _calls = Queue<Duration>();
+
+  static Duration Function() _wallClock() {
+    final watch = Stopwatch()..start();
+    return () => watch.elapsed;
+  }
 
   InjectedCaptureSource get _source => _handle.source;
 
@@ -392,14 +407,15 @@ final class _Extensions {
   /// At most [FacDebugOptions.maxCallsPerSecond] calls to any extension in a
   /// second.
   bool _allowCall() {
+    final now = _now();
     while (_calls.isNotEmpty &&
-        _calls.first.elapsed > const Duration(seconds: 1)) {
+        now - _calls.first > const Duration(seconds: 1)) {
       _calls.removeFirst();
     }
     if (_calls.length >= _options.effectiveMaxCallsPerSecond) {
       return false;
     }
-    _calls.add(Stopwatch()..start());
+    _calls.add(now);
     return true;
   }
 
