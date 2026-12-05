@@ -152,6 +152,16 @@ abstract class FlutterAiCommunicationsPlatform extends PlatformInterface {
   /// decorator of one overrides it. Read once, when a Session starts.
   CaptureSource get captureSource => OsCaptureSource(this);
 
+  /// `start()` calls this once no live Session is in the way and before it asks
+  /// the adapter for anything, whatever the direction (ADR-0035). A decorator
+  /// that decides per Session takes its decision here. Default: nothing.
+  void beginSessionStart() {}
+
+  /// `start()` calls this when that start ends. [attached] says whether a
+  /// Session was attached; a decorator drops what it took in
+  /// [beginSessionStart] when none was. Default: nothing.
+  void endSessionStart({required bool attached}) {}
+
   /// An Endpoint pick imposed on `start()` before the saved ranking
   /// (ADR-0035), or null for none, which is the default.
   EndpointOverride? get endpointOverride => null;

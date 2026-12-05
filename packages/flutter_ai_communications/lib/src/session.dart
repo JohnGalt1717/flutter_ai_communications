@@ -240,7 +240,8 @@ final class Session {
   late final Stream<SessionStatus> statuses;
 
   /// Live Camera Video surface size. The host sizes the tile from this.
-  Stream<VideoSurface?> get videoSurfaces => _platform.videoSurfaces;
+  Stream<VideoSurface?> get videoSurfaces =>
+      _platform.videoSurfaces.where((_) => _cameraGraphStarted);
 
   /// Live screen-send Video surface size. The host sizes the tile from this.
   Stream<VideoSurface?> get screenSurfaces => _platform.screenSurfaces;
@@ -514,7 +515,9 @@ final class Session {
     _cameraId = cameraId;
     _cameraPreferenceControlled = false;
     await _platform.selectCameraNative(cameraId);
-    _nativeVideoFormat = _platform.lastNativeVideoFormat;
+    if (_cameraGraphStarted) {
+      _nativeVideoFormat = _platform.lastNativeVideoFormat;
+    }
     _notifyVideoSinks();
   }
 
@@ -1459,7 +1462,9 @@ final class Session {
     if (_cameraEnabled && cameraSend) {
       await _platform.selectCameraNative(nextId);
       _cameraId = nextId;
-      _nativeVideoFormat = _platform.lastNativeVideoFormat;
+      if (_cameraGraphStarted) {
+        _nativeVideoFormat = _platform.lastNativeVideoFormat;
+      }
       final surface = _cameraGraphStarted ? _platform.lastVideoSurface : null;
       if (surface != null) {
         _videoSurface = surface;

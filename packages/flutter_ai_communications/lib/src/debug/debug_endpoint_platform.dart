@@ -82,6 +82,11 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   /// and pushes the catalog it implies. Null removes it.
   void setOverride(FacEndpointOverride? value) {
     _override = value;
+    if (!_sessionLive) {
+      // No Session owns a latch (a refused Camera preview left one): it is gone
+      // with the override. A Session that started closed keeps its own.
+      _latchedClosed = false;
+    }
     _overrideChanges.add(null);
   }
 
@@ -92,14 +97,19 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   bool get _virtualOnly => _override?.virtualOnly ?? false;
 
   /// A sticky "closed" for the Session now running: it started under
-  /// virtual-only, or a camera or screen ask was refused for it. Only the
-  /// closed side is ever stored. An audio start under virtual-only sets it, a
-  /// real audio start clears it, and `stopNative` ends it (every Session stop
-  /// calls it, a video-only one included). A Camera preview's stop does not. Nothing
-  /// stores an open decision: opening is closed whenever the override is
-  /// virtual-only now, so a Camera preview, a failed start or a Session that
-  /// stopped cannot leave a real-device decision behind.
+  /// virtual-only, whatever its direction. Only the closed side is ever stored.
+  /// `beginSessionStart` sets it for every start (a video-only or screen-only
+  /// Session included), a real audio start clears it, and `stopNative` ends it
+  /// (every Session stop calls it). A Camera preview's stop does not, and a
+  /// refused ask with no Session running stores nothing. Nothing stores an open
+  /// decision: opening is closed whenever the override is virtual-only now, so a
+  /// Camera preview, a failed start or a Session that stopped cannot leave a
+  /// real-device decision behind.
   var _latchedClosed = false;
+
+  /// Whether a Session start has begun or a Session is running, so a latch
+  /// belongs to someone.
+  var _sessionLive = false;
 
   /// Whether a call that could OPEN a device is closed: the override is
   /// virtual-only now, or the Session started closed. Calls that CLOSE a device
@@ -107,8 +117,25 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   /// real device is always closable.
   bool get _closed => _virtualOnly || _latchedClosed;
 
+  @override
+  void beginSessionStart() {
+    _sessionLive = true;
+    _latchedClosed = _virtualOnly;
+    inner.beginSessionStart();
+  }
+
+  @override
+  void endSessionStart({required bool attached}) {
+    if (!attached) {
+      // No Session came of it: nothing owns the latch.
+      _sessionLive = false;
+      _latchedClosed = false;
+    }
+    inner.endSessionStart(attached: attached);
+  }
+
   /// Records a refused ask as the Session's, and answers closed.
-  bool _refuse() => _latchedClosed = true;
+  bool _refuse() => _latchedClosed = _sessionLive;
 
   List<Endpoint> _overlay(List<Endpoint> real) {
     final injected = FacDebugEndpoints.catalog(
@@ -226,6 +253,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
         noiseCancelling: noiseCancelling,
       );
       if (started == NativeGraphStart.started) {
+        _sessionLive = true;
         _latchedClosed = false;
       }
       return started;
@@ -239,6 +267,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       return NativeGraphStart.unavailable;
     }
     _virtual = true;
+    _sessionLive = true;
     _latchedClosed = _virtualOnly;
     _captureId = captureId;
     _renderId = renderId;
@@ -254,6 +283,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   @override
   Future<void> stopNative() async {
     _latchedClosed = false;
+    _sessionLive = false;
     if (_virtual) {
       _virtual = false;
       return;

@@ -19,6 +19,13 @@ abstract class ForwardingPlatform extends FlutterAiCommunicationsPlatform {
   Future<List<Endpoint>> enumerateEndpoints() => inner.enumerateEndpoints();
 
   @override
+  void beginSessionStart() => inner.beginSessionStart();
+
+  @override
+  void endSessionStart({required bool attached}) =>
+      inner.endSessionStart(attached: attached);
+
+  @override
   Future<void> beginCatalogObservation() => inner.beginCatalogObservation();
 
   @override

@@ -18,6 +18,7 @@ final class CommunicationsManager {
   late FlutterAiCommunicationsPlatform _platform = _basePlatform;
   var _startsInFlight = 0;
   String? _startingPurpose;
+  FlutterAiCommunicationsPlatform? _hookedStart;
   final CoverageSource _coverageSource;
   final Logger _logger;
   static const _resolver = PreferenceResolver();
@@ -142,8 +143,9 @@ final class CommunicationsManager {
     }
     _startsInFlight++;
     _startingPurpose = purpose ?? settings?.purpose;
+    StartResult? result;
     try {
-      return await _start(
+      return result = await _start(
         captureFormat: captureFormat,
         playbackFormat: playbackFormat,
         preference: preference,
@@ -161,6 +163,9 @@ final class CommunicationsManager {
       );
     } finally {
       _startsInFlight--;
+      final hooked = _hookedStart;
+      _hookedStart = null;
+      hooked?.endSessionStart(attached: result is StartReady);
     }
   }
 
@@ -205,7 +210,6 @@ final class CommunicationsManager {
       'purpose': purpose,
       'cameraSend': cameraSend,
     });
-    final endpointOverride = platform.endpointOverride;
     final live = _session;
     if (live != null && !live.isStopping) {
       _log(PipelineLog.startAlreadyActive, {'purpose': live.purpose});
@@ -218,6 +222,12 @@ final class CommunicationsManager {
       _log(PipelineLog.startAlreadyActive, {'purpose': _session!.purpose});
       return StartAlreadyActive(purpose: _session!.purpose);
     }
+
+    // From here this start owns the adapter: the decorator decides per Session
+    // now, for every direction, and drops it again if no Session attaches.
+    platform.beginSessionStart();
+    _hookedStart = platform;
+    final endpointOverride = platform.endpointOverride;
 
     final capture = captureFormat ?? AudioTranscoder.defaultEdge;
     final playback = playbackFormat ?? AudioTranscoder.defaultEdge;

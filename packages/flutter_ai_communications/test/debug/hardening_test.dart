@@ -1028,6 +1028,159 @@ void main() {
     );
   });
 
+  group('a Session latches closed at its start, whatever its direction', () {
+    test(
+      'a direction-none Session with no ask cannot open a camera or screen after the override is cleared',
+      () async {
+        final handle = install(
+          options: const FacDebugOptions(
+            override: FacEndpointOverride.virtualOnly(),
+          ),
+        );
+        final started =
+            (await manager.start(
+                  direction: SessionDirection.none,
+                  purpose: 'meeting',
+                ))
+                as StartReady;
+        final s = started.session;
+
+        handle.setOverride(null);
+        await s.enableVideo();
+        final screen = await s.startScreenShare('display-0');
+        await s.setCameraEnabled(true);
+
+        expect(platform.cameraRunning, isFalse);
+        expect(platform.startCameraCalls, 0);
+        expect(platform.startScreenShareCalls, 0);
+        expect(screen, isNot(isA<ScreenShareReady>()));
+        expect(platform.cameraPermissionRequests, 0);
+
+        // The next Session is the one the cleared override moves.
+        await s.stop();
+        final next =
+            (await manager.start(
+                  direction: SessionDirection.none,
+                  purpose: 'meeting',
+                ))
+                as StartReady;
+        await next.session.enableVideo();
+        expect(platform.cameraRunning, isTrue);
+        await next.session.stop();
+      },
+    );
+
+    test(
+      'a screen-only and a video-only start are latched the same way',
+      () async {
+        final handle = install(
+          options: const FacDebugOptions(
+            override: FacEndpointOverride.virtualOnly(),
+          ),
+        );
+        final screenOnly =
+            (await manager.start(
+                  direction: SessionDirection.none,
+                  purpose: 'screen',
+                ))
+                as StartReady;
+        handle.setOverride(null);
+        final shared = await screenOnly.session.startScreenShare('display-0');
+        expect(shared, isNot(isA<ScreenShareReady>()));
+        expect(platform.startScreenShareCalls, 0);
+        await screenOnly.session.stop();
+
+        handle.setOverride(const FacEndpointOverride.virtualOnly());
+        final videoOnly =
+            (await manager.start(
+                  direction: SessionDirection.none,
+                  cameraSend: true,
+                  purpose: 'video',
+                ))
+                as StartReady;
+        handle.setOverride(null);
+        await videoOnly.session.setCameraEnabled(true);
+        await videoOnly.session.enableVideo();
+        expect(platform.cameraRunning, isFalse);
+        expect(platform.startCameraCalls, 0);
+        await videoOnly.session.stop();
+      },
+    );
+
+    test('a start that attaches no Session leaves no latch behind', () async {
+      final handle = install(
+        options: const FacDebugOptions(
+          override: FacEndpointOverride(
+            capture: 'no such device',
+            virtualOnly: true,
+          ),
+        ),
+      );
+
+      expect(await manager.start(), isA<StartUnavailable>());
+      handle.setOverride(null);
+
+      // No Session came of it: nothing owns a latch, so opening follows the
+      // live override again.
+      final preview = await manager.startCameraPreview();
+      expect(preview, isA<PreviewReady>());
+      await (preview as PreviewReady).preview.stop();
+    });
+
+    test(
+      'a real Session that began real is not closed by anyone else',
+      () async {
+        final handle = install();
+        final started = (await manager.start(purpose: 'meeting')) as StartReady;
+        handle.setOverride(const FacEndpointOverride.virtualOnly());
+        handle.setOverride(null);
+
+        await started.session.enableVideo();
+
+        expect(platform.cameraRunning, isTrue);
+        await started.session.stop();
+      },
+    );
+  });
+
+  group('a Camera preview refused under virtual-only leaves no latch', () {
+    test('clearing the override lets the next preview open', () async {
+      final handle = install(
+        options: const FacDebugOptions(
+          override: FacEndpointOverride.virtualOnly(),
+        ),
+      );
+
+      expect(await manager.startCameraPreview(), isNot(isA<PreviewReady>()));
+      expect(platform.startCameraCalls, 0);
+
+      handle.setOverride(null);
+      final preview = await manager.startCameraPreview();
+
+      expect(preview, isA<PreviewReady>());
+      await (preview as PreviewReady).preview.stop();
+    });
+
+    test('but a live Session that started closed keeps its latch', () async {
+      final handle = install(
+        options: const FacDebugOptions(
+          override: FacEndpointOverride.virtualOnly(),
+        ),
+      );
+      final started =
+          (await manager.start(
+                direction: SessionDirection.none,
+                purpose: 'meeting',
+              ))
+              as StartReady;
+
+      handle.setOverride(null);
+      expect(await manager.startCameraPreview(), isNot(isA<PreviewReady>()));
+
+      await started.session.stop();
+    });
+  });
+
   test(
     'a failed catalog re-read after the native start does not strand the graph',
     () async {
