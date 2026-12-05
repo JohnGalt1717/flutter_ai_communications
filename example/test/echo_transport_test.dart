@@ -6,6 +6,7 @@ import 'package:flutter_ai_communications_example/echo/fixture_pcm.dart';
 import 'package:flutter_ai_communications_example/echo/loopback_platform.dart';
 import 'package:flutter_ai_communications_example/echo/loopback_probe.dart';
 import 'package:flutter_ai_communications_example/echo/pcm_quality.dart';
+import 'package:flutter_ai_communications_test_support/flutter_ai_communications_test_support.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

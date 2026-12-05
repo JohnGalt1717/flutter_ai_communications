@@ -92,6 +92,19 @@ Pin the printed `ws://127.0.0.1:<port>/<token>=/ws`. Screen receipts:
 `.agents/workflows/real-device-orchestration.md`. Interactive iOS/macOS
 human rows: `.agents/workflows/interactive-ios-macos.md`.
 
+## Debug harness (ADR-0035)
+
+Debug builds only. The example installs it with `if (kDebugMode) FacDebugHarness.install(manager, options: ...)`. It adds the injected microphone and silent output to the Endpoint catalog (`fac-debug-injected-in` and `-out`) and opens four VM service extensions, reachable through `flutter_agent_lens` (`connection`):
+
+| Extension | Does |
+| --- | --- |
+| `ext.fac.info` | State: Session, virtual or real, queue, playback record size, override. |
+| `ext.fac.inject` | `data=<base64 PCM>` (optionally `kind=wav`) or `file=<name.wav\|name.pcm>` in the configured directory. |
+| `ext.fac.playback` | `offset=<n> max=<n>` reads what the Session played; `clear=true`. |
+| `ext.fac.override` | `virtualOnly=true`, `capture=<id or name> render=<id or name>`, or `clear=true`. |
+
+`dart tool/debug_harness_guard.dart source` checks the sources in seconds; `release` and `profile` build the example for Linux in that mode and search the AOT output for `tool/debug_harness_markers.txt`; `canary` needs the debug build. Linux runner check: [`.agents/workflows/debug-harness-linux-check.md`](.agents/workflows/debug-harness-linux-check.md).
+
 ## Tests
 
 `flutter test` from a **package** dir, never the workspace root. Native

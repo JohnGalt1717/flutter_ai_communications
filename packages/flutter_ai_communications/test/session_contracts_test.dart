@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_ai_communications/flutter_ai_communications.dart';
+import 'package:flutter_ai_communications_test_support/flutter_ai_communications_test_support.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 

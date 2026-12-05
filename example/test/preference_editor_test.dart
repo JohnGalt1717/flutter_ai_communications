@@ -1,3 +1,4 @@
+import 'package:flutter_ai_communications_test_support/flutter_ai_communications_test_support.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_ai_communications/flutter_ai_communications.dart';
 import 'package:flutter_ai_communications_example/main.dart';
@@ -232,5 +233,209 @@ void main() {
     expect(find.byKey(const Key('pref-apply')), findsOneWidget);
     expect(find.byKey(const Key('pref-use-current')), findsOneWidget);
     expect(find.byKey(const Key('pref-reset')), findsOneWidget);
+  });
+
+  group('every listed device can be ranked', () {
+    // Three complete Pairs, the way a host with an injected pair sees them.
+    const pairs = [
+      Endpoint(
+        id: 'airpods-in',
+        name: 'AirPods',
+        routeClass: RouteClass.bluetooth,
+        isCapture: true,
+        pairId: 'airpods',
+      ),
+      Endpoint(
+        id: 'airpods-out',
+        name: 'AirPods',
+        routeClass: RouteClass.bluetooth,
+        isCapture: false,
+        pairId: 'airpods',
+      ),
+      Endpoint(
+        id: 'usb-in',
+        name: 'USB Headset',
+        routeClass: RouteClass.wired,
+        isCapture: true,
+        pairId: 'usb',
+      ),
+      Endpoint(
+        id: 'usb-out',
+        name: 'USB Headset',
+        routeClass: RouteClass.wired,
+        isCapture: false,
+        pairId: 'usb',
+      ),
+      Endpoint(
+        id: 'fac-debug-injected-in',
+        name: 'Injected microphone (test)',
+        routeClass: RouteClass.wired,
+        isCapture: true,
+        pairId: 'fac-debug-injected',
+      ),
+      Endpoint(
+        id: 'fac-debug-injected-out',
+        name: 'Injected output (silent, test)',
+        routeClass: RouteClass.wired,
+        isCapture: false,
+        pairId: 'fac-debug-injected',
+      ),
+    ];
+
+    Future<ValueNotifier<EndpointPreference>> pumpEditor(
+      WidgetTester tester,
+      EndpointPreference start,
+    ) async {
+      tester.view.physicalSize = const Size(900, 4000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final draft = ValueNotifier<EndpointPreference>(start);
+      addTearDown(draft.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ValueListenableBuilder<EndpointPreference>(
+                valueListenable: draft,
+                builder: (context, value, _) => PreferenceEditor(
+                  catalog: pairs,
+                  draft: value,
+                  onChanged: (next) => draft.value = next,
+                  onApply: () {},
+                  onReset: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      return draft;
+    }
+
+    List<String> ranked(ValueNotifier<EndpointPreference> draft) => [
+      for (final entry in draft.value.entries) entry.renderId,
+    ];
+
+    const onlyAirpods = EndpointPreference(
+      entries: [
+        EndpointPreferenceEntry(
+          renderId: 'airpods-out',
+          captures: [EndpointPreferenceCapture(id: 'airpods-in')],
+        ),
+      ],
+    );
+
+    testWidgets('an unranked row is ranked by its up arrow, then moves up', (
+      tester,
+    ) async {
+      final draft = await pumpEditor(tester, onlyAirpods);
+      const injected = 'fac-debug-injected-out';
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('pref-row-up-$injected')))
+            .onPressed,
+        isNotNull,
+      );
+
+      await tester.tap(find.byKey(const Key('pref-row-up-$injected')));
+      await tester.pump();
+      expect(ranked(draft), ['airpods-out', injected]);
+      expect(
+        draft.value.entries.last.captures.single.id,
+        'fac-debug-injected-in',
+      );
+
+      await tester.tap(find.byKey(const Key('pref-row-up-$injected')));
+      await tester.pump();
+      expect(ranked(draft), [injected, 'airpods-out']);
+    });
+
+    testWidgets('each unranked row can be ranked in any order', (tester) async {
+      final draft = await pumpEditor(tester, onlyAirpods);
+
+      await tester.tap(find.byKey(const Key('pref-row-up-usb-out')));
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const Key('pref-row-up-fac-debug-injected-out')),
+      );
+      await tester.pump();
+      expect(ranked(draft), [
+        'airpods-out',
+        'usb-out',
+        'fac-debug-injected-out',
+      ]);
+
+      // The last one climbs past both.
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(
+          find.byKey(const Key('pref-row-up-fac-debug-injected-out')),
+        );
+        await tester.pump();
+      }
+      expect(ranked(draft), [
+        'fac-debug-injected-out',
+        'airpods-out',
+        'usb-out',
+      ]);
+    });
+
+    testWidgets('a ranked row can move down past the end of a longer list', (
+      tester,
+    ) async {
+      final draft = await pumpEditor(tester, onlyAirpods);
+      await tester.tap(find.byKey(const Key('pref-row-up-usb-out')));
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('pref-row-up-usb-out')));
+      await tester.pump();
+      expect(ranked(draft), ['usb-out', 'airpods-out']);
+
+      await tester.tap(find.byKey(const Key('pref-row-down-usb-out')));
+      await tester.pump();
+      expect(ranked(draft), ['airpods-out', 'usb-out']);
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('pref-row-down-usb-out')))
+            .onPressed,
+        isNull,
+        reason: 'the last ranked row has nowhere to go down',
+      );
+    });
+
+    testWidgets('with no draft, the platform default order can be edited', (
+      tester,
+    ) async {
+      final draft = await pumpEditor(tester, const EndpointPreference());
+
+      // One tap moves it up one place, from the default order's end.
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(
+          find.byKey(const Key('pref-row-up-fac-debug-injected-out')),
+        );
+        await tester.pump();
+      }
+
+      expect(ranked(draft).first, 'fac-debug-injected-out');
+      expect(ranked(draft).toSet(), {
+        'airpods-out',
+        'usb-out',
+        'fac-debug-injected-out',
+      });
+    });
+
+    testWidgets('a capture chip puts any capture on any row', (tester) async {
+      final draft = await pumpEditor(tester, onlyAirpods);
+
+      await tester.tap(
+        find.byKey(const Key('pref-capture-airpods-out-fac-debug-injected-in')),
+      );
+      await tester.pump();
+
+      expect(draft.value.entries.single.captures.map((c) => c.id), [
+        'airpods-in',
+        'fac-debug-injected-in',
+      ]);
+    });
   });
 }

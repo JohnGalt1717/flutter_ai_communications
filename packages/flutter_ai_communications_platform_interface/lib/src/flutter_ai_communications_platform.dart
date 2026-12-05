@@ -4,6 +4,8 @@ import 'package:flutter_ai_communications_shared/flutter_ai_communications_share
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
 import 'camera_permission.dart';
+import 'capture_source.dart';
+import 'endpoint_override.dart';
 import 'isolation.dart';
 import 'microphone_permission.dart';
 import 'native_graph_start.dart';
@@ -144,6 +146,25 @@ abstract class FlutterAiCommunicationsPlatform extends PlatformInterface {
   Stream<Uint8List> get nativeCapture {
     throw UnimplementedError('nativeCapture has not been implemented.');
   }
+
+  /// Where a Session built on this adapter reads its capture frames
+  /// (ADR-0035). The OS capture, [nativeCapture], unless an adapter or a
+  /// decorator of one overrides it. Read once, when a Session starts.
+  CaptureSource get captureSource => OsCaptureSource(this);
+
+  /// `start()` calls this once no live Session is in the way and before it asks
+  /// the adapter for anything, whatever the direction (ADR-0035). A decorator
+  /// that decides per Session takes its decision here. Default: nothing.
+  void beginSessionStart() {}
+
+  /// `start()` calls this when that start ends. [attached] says whether a
+  /// Session was attached; a decorator drops what it took in
+  /// [beginSessionStart] when none was. Default: nothing.
+  void endSessionStart({required bool attached}) {}
+
+  /// An Endpoint pick imposed on `start()` before the saved ranking
+  /// (ADR-0035), or null for none, which is the default.
+  EndpointOverride? get endpointOverride => null;
 
   /// Renders [bytes] on the current render Endpoint.
   Future<void> play(Uint8List bytes) {

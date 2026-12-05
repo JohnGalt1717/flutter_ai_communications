@@ -4,17 +4,21 @@ part of '../flutter_ai_communications.dart';
 final class CommunicationsManager {
   /// Creates a Communications manager.
   ///
-  /// [platform] defaults to the registered federated adapter. Tests inject
-  /// [FakeCommunicationsPlatform].
+  /// [platform] defaults to the registered federated adapter. Tests inject a
+  /// fake adapter from the unpublished test-support package.
   CommunicationsManager({
     FlutterAiCommunicationsPlatform? platform,
     CoverageSource? coverageSource,
     Logger? logger,
-  }) : _platform = platform ?? FlutterAiCommunicationsPlatform.instance,
+  }) : _basePlatform = platform ?? FlutterAiCommunicationsPlatform.instance,
        _coverageSource = coverageSource ?? DefaultCoverageSource(),
        _logger = logger ?? Logger(PipelineLog.loggerName);
 
-  final FlutterAiCommunicationsPlatform _platform;
+  final FlutterAiCommunicationsPlatform _basePlatform;
+  late FlutterAiCommunicationsPlatform _platform = _basePlatform;
+  var _startsInFlight = 0;
+  String? _startingPurpose;
+  FlutterAiCommunicationsPlatform? _hookedStart;
   final CoverageSource _coverageSource;
   final Logger _logger;
   static const _resolver = PreferenceResolver();
@@ -29,6 +33,27 @@ final class CommunicationsManager {
 
   /// In-call Camera preview, if running.
   CameraPreview? get cameraPreview => _preview;
+
+  /// Replaces the platform adapter this manager drives with [decorate] of the
+  /// original one, or restores the original with null (ADR-0035). For the
+  /// Sessions and Camera previews started after this call. Returns false and
+  /// changes nothing while a Session or Camera preview is live, so a live
+  /// Session never straddles two adapters.
+  bool decoratePlatform(
+    FlutterAiCommunicationsPlatform Function(
+      FlutterAiCommunicationsPlatform inner,
+    )?
+    decorate,
+  ) {
+    final live = _session;
+    if ((live != null && !live.isStopped) ||
+        _preview != null ||
+        _startsInFlight > 0) {
+      return false;
+    }
+    _platform = decorate == null ? _basePlatform : decorate(_basePlatform);
+    return true;
+  }
 
   /// Idle camera catalog snapshot.
   Future<List<CameraEndpoint>> cameras() => _platform.enumerateCameras();
@@ -109,6 +134,59 @@ final class CommunicationsManager {
     bool cameraEnabled = true,
     bool muted = false,
   }) async {
+    // One live Session per manager: a start that begins while another is still
+    // before its Session is attached gets the same answer a live Session
+    // gets, not a second Session.
+    if (_startsInFlight > 0) {
+      _log(PipelineLog.startAlreadyActive, {'purpose': _startingPurpose});
+      return StartAlreadyActive(purpose: _startingPurpose);
+    }
+    _startsInFlight++;
+    _startingPurpose = purpose ?? settings?.purpose;
+    try {
+      return await _start(
+        captureFormat: captureFormat,
+        playbackFormat: playbackFormat,
+        preference: preference,
+        bargeInPolicy: bargeInPolicy,
+        direction: direction,
+        purpose: purpose,
+        settings: settings,
+        cameraSend: cameraSend,
+        videoFormat: videoFormat,
+        cameraPreference: cameraPreference,
+        cameraId: cameraId,
+        videoProcessor: videoProcessor,
+        cameraEnabled: cameraEnabled,
+        muted: muted,
+      );
+    } finally {
+      _startsInFlight--;
+      final hooked = _hookedStart;
+      _hookedStart = null;
+      hooked?.endSessionStart(attached: _session != null);
+    }
+  }
+
+  Future<StartResult> _start({
+    AudioFormat? captureFormat,
+    AudioFormat? playbackFormat,
+    SessionPreference preference = const SessionPreference(),
+    BargeInPolicy bargeInPolicy = BargeInPolicy.local,
+    SessionDirection direction = SessionDirection.duplex,
+    String? purpose,
+    SessionSettings? settings,
+    bool cameraSend = false,
+    VideoFormat? videoFormat,
+    CameraPreference cameraPreference = const CameraPreference(),
+    String? cameraId,
+    VideoProcessor videoProcessor = const NoneVideoProcessor(),
+    bool cameraEnabled = true,
+    bool muted = false,
+  }) async {
+    // One adapter for the whole start: a swap or an override change between
+    // the awaits below cannot move it onto another device (ADR-0035).
+    final platform = _platform;
     final requestedPurpose = purpose;
     if (settings != null) {
       captureFormat ??= settings.captureFormat;
@@ -144,6 +222,12 @@ final class CommunicationsManager {
       return StartAlreadyActive(purpose: _session!.purpose);
     }
 
+    // From here this start owns the adapter: the decorator decides per Session
+    // now, for every direction, and drops it again if no Session attaches.
+    platform.beginSessionStart();
+    _hookedStart = platform;
+    final endpointOverride = platform.endpointOverride;
+
     final capture = captureFormat ?? AudioTranscoder.defaultEdge;
     final playback = playbackFormat ?? AudioTranscoder.defaultEdge;
     if (!capture.isSupported || !playback.isSupported) {
@@ -157,7 +241,7 @@ final class CommunicationsManager {
     if (direction.hasCapture) {
       final MicrophonePermission permission;
       try {
-        permission = await _platform.requestMicrophonePermission();
+        permission = await platform.requestMicrophonePermission();
       } catch (error, stack) {
         _logger.warning(
           PipelineLog.line(PipelineLog.permission, {'result': 'failed'}),
@@ -185,13 +269,38 @@ final class CommunicationsManager {
     late List<Endpoint> catalog;
     late final EndpointPreference resolvedPreference;
     late final PreferenceResolution resolution;
-    await _platform.beginCatalogObservation();
+    await platform.beginCatalogObservation();
     try {
-      catalog = await _platform.enumerateEndpoints();
+      catalog = await platform.enumerateEndpoints();
       _log(PipelineLog.catalog, {'count': catalog.length});
       resolvedPreference = preference.endpoints.isEmpty
           ? _boundPreference
           : preference.endpoints;
+      // An adapter's Endpoint override (ADR-0035) is an Explicit selection
+      // taken before the saved ranking. A refusal is a failed start: the
+      // ranking is never a fallback onto a device the override did not name.
+      final override = endpointOverride;
+      if (override != null && (direction.hasCapture || direction.hasPlayback)) {
+        final pick = override.pick(
+          catalog,
+          requireCapture: direction.hasCapture,
+          requireRender: direction.hasPlayback,
+        );
+        _log(PipelineLog.preferenceResolved, {
+          'override': pick.refused ? 'refused' : 'picked',
+        });
+        if (pick.refused) {
+          return const StartUnavailable();
+        }
+        preference = SessionPreference(
+          captureId: pick.captureId ?? preference.captureId,
+          renderId: pick.renderId ?? preference.renderId,
+          soundFloor: preference.soundFloor,
+          processor: preference.processor,
+          noiseCancelling: preference.noiseCancelling,
+          endpoints: preference.endpoints,
+        );
+      }
       resolution = _resolver.resolve(
         catalog: catalog,
         preference: resolvedPreference,
@@ -214,7 +323,7 @@ final class CommunicationsManager {
       if (direction.hasCapture || direction.hasPlayback) {
         final NativeGraphStart native;
         try {
-          native = await _platform.startNative(
+          native = await platform.startNative(
             captureId: direction.hasCapture
                 ? resolution.desired.captureId
                 : null,
@@ -243,19 +352,32 @@ final class CommunicationsManager {
         }
         // Observed capabilities: the idle catalog above predates them and the
         // Session is not yet listening for the platform's post-start push.
-        if (_platform.observesCapabilitiesAfterStart) {
-          catalog = await _platform.enumerateEndpoints();
+        if (platform.observesCapabilitiesAfterStart) {
+          // A failed re-read must not strand the running graph: the catalog
+          // read before the start is still the right one to start the Session on.
+          try {
+            catalog = await platform.enumerateEndpoints();
+          } on Object catch (error, stack) {
+            _logger.warning(
+              PipelineLog.line(PipelineLog.catalog, {'result': 'rereadFailed'}),
+              error,
+              stack,
+            );
+          }
         }
       }
     } finally {
-      await _platform.endCatalogObservation();
+      await platform.endCatalogObservation();
     }
 
     var resolvedCameraId = cameraId;
     var cameraEnabledOut = cameraEnabled;
-    var videoSurface = _platform.lastVideoSurface;
-    var nativeVideo = _platform.lastNativeVideoFormat;
+    // A Session takes a surface only from a camera graph it starts here, never
+    // from one already running on the adapter (a Camera preview).
+    VideoSurface? videoSurface;
+    VideoFormat? nativeVideo;
     String? videoReason;
+    var cameraGraphStarted = false;
     if (cameraSend) {
       final cameraResult = await _startCamera(
         cameraId: cameraId,
@@ -264,12 +386,14 @@ final class CommunicationsManager {
             ? _boundCameraPreference
             : cameraPreference,
         enabled: cameraEnabled,
+        platform: platform,
       );
       resolvedCameraId = cameraResult.cameraId;
       cameraEnabledOut = cameraResult.enabled;
       videoSurface = cameraResult.surface;
       nativeVideo = cameraResult.nativeFormat;
       videoReason = cameraResult.reason;
+      cameraGraphStarted = cameraResult.reason == null;
     }
 
     final ready = _attachSession(
@@ -295,6 +419,7 @@ final class CommunicationsManager {
       videoSurface: videoSurface,
       nativeVideoFormat: nativeVideo,
       videoUnavailableReason: videoReason,
+      cameraGraphStarted: cameraGraphStarted,
     );
     if (muted) {
       ready.session.mute();
@@ -321,9 +446,10 @@ final class CommunicationsManager {
     required VideoFormat videoFormat,
     required CameraPreference preference,
     required bool enabled,
+    required FlutterAiCommunicationsPlatform platform,
   }) async {
     try {
-      final permission = await _platform.requestCameraPermission();
+      final permission = await platform.requestCameraPermission();
       if (permission != CameraPermission.granted) {
         return (
           cameraId: cameraId,
@@ -342,7 +468,7 @@ final class CommunicationsManager {
         reason: 'denied',
       );
     }
-    final cameras = await _platform.enumerateCameras();
+    final cameras = await platform.enumerateCameras();
     final resolved = cameraId != null
         ? cameras.where((camera) => camera.id == cameraId).firstOrNull
         : preference.resolve(cameras);
@@ -355,7 +481,7 @@ final class CommunicationsManager {
         reason: 'none',
       );
     }
-    final start = await _platform.startCameraNative(
+    final start = await platform.startCameraNative(
       cameraId: resolved.id,
       videoFormat: videoFormat,
       enabled: enabled,
@@ -370,7 +496,7 @@ final class CommunicationsManager {
         reason: 'none',
       );
     }
-    if (_platform.lastNativeVideoFormat == null) {
+    if (platform.lastNativeVideoFormat == null) {
       return (
         cameraId: resolved.id,
         enabled: false,
@@ -382,8 +508,8 @@ final class CommunicationsManager {
     return (
       cameraId: resolved.id,
       enabled: enabled,
-      surface: _platform.lastVideoSurface,
-      nativeFormat: _platform.lastNativeVideoFormat,
+      surface: platform.lastVideoSurface,
+      nativeFormat: platform.lastNativeVideoFormat,
       reason: enabled ? null : null,
     );
   }
@@ -409,6 +535,7 @@ final class CommunicationsManager {
     VideoSurface? videoSurface,
     VideoFormat? nativeVideoFormat,
     String? videoUnavailableReason,
+    bool cameraGraphStarted = false,
   }) {
     final session = Session._(
       platform: _platform,
@@ -437,6 +564,7 @@ final class CommunicationsManager {
       videoSurface: videoSurface,
       nativeVideoFormat: nativeVideoFormat,
       videoUnavailableReason: videoUnavailableReason,
+      cameraGraphStarted: cameraGraphStarted,
     );
     _session = session;
     _log(PipelineLog.sessionAttached, {

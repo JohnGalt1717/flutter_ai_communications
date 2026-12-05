@@ -26,6 +26,7 @@ dependencies:
   flutter_webrtc: '>=1.6.2 <1.7.0'
 
 dev_dependencies:
+  flutter_ai_communications_test_support: ^0.0.1
   flutter_test:
     sdk: flutter
 

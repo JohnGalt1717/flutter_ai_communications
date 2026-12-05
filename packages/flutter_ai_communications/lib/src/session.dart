@@ -32,6 +32,7 @@ final class Session {
     this._videoSurface,
     this._nativeVideoFormat,
     this._videoUnavailableReason,
+    this._cameraGraphStarted = false,
   }) : _platform = platform,
        _catalog = List<Endpoint>.of(catalog),
        _desired = desired,
@@ -53,10 +54,11 @@ final class Session {
     isolation = _isolationController.stream;
     coverage = _coverageController.stream;
     statuses = _statusController.stream;
-    _captureSub = platform.nativeCapture.listen(
-      _onNativeCapture,
-      onError: _captureController.addError,
-    );
+    final captureSource = platform.captureSource;
+    _captureFramesNative = captureSource.framesAreNative;
+    _captureSub = captureSource
+        .frames(captureFormat)
+        .listen(_onNativeCapture, onError: _captureController.addError);
     _isolationSub = platform.isolation.listen(
       _onIsolation,
       onError: _isolationController.addError,
@@ -139,6 +141,7 @@ final class Session {
   final StreamController<SessionStatus> _statusController;
 
   StreamSubscription<Uint8List>? _captureSub;
+  late final bool _captureFramesNative;
   StreamSubscription<IsolationEvent>? _isolationSub;
   StreamSubscription<void>? _processorUnavailableSub;
   StreamSubscription<Coverage>? _coverageSub;
@@ -237,7 +240,8 @@ final class Session {
   late final Stream<SessionStatus> statuses;
 
   /// Live Camera Video surface size. The host sizes the tile from this.
-  Stream<VideoSurface?> get videoSurfaces => _platform.videoSurfaces;
+  Stream<VideoSurface?> get videoSurfaces =>
+      _platform.videoSurfaces.where((_) => _cameraGraphStarted);
 
   /// Live screen-send Video surface size. The host sizes the tile from this.
   Stream<VideoSurface?> get screenSurfaces => _platform.screenSurfaces;
@@ -330,12 +334,12 @@ final class Session {
   bool get isVideoMuted => _videoMuted;
 
   /// Local send Video surface, if video is running.
-  VideoSurface? get videoSurface => _cameraEnabled
+  VideoSurface? get videoSurface => _cameraEnabled && _cameraGraphStarted
       ? (_platform.lastVideoSurface ?? _videoSurface)
       : _videoSurface;
 
   /// Negotiated Native Video Format, if video is running.
-  VideoFormat? get nativeVideoFormat => _cameraEnabled
+  VideoFormat? get nativeVideoFormat => _cameraEnabled && _cameraGraphStarted
       ? (_platform.lastNativeVideoFormat ?? _nativeVideoFormat)
       : _nativeVideoFormat;
 
@@ -417,6 +421,11 @@ final class Session {
   late bool _cameraPreferenceControlled;
   late bool _videoMuted;
   VideoSurface? _videoSurface;
+
+  /// Whether this Session started its own camera graph. A Session takes a
+  /// surface only from a graph it started, never from one that happens to be
+  /// running on the adapter (a Camera preview, another host's camera).
+  bool _cameraGraphStarted;
   VideoFormat? _nativeVideoFormat;
   String? _videoUnavailableReason;
   var _videoPathGeneration = 0;
@@ -506,7 +515,9 @@ final class Session {
     _cameraId = cameraId;
     _cameraPreferenceControlled = false;
     await _platform.selectCameraNative(cameraId);
-    _nativeVideoFormat = _platform.lastNativeVideoFormat;
+    if (_cameraGraphStarted) {
+      _nativeVideoFormat = _platform.lastNativeVideoFormat;
+    }
     _notifyVideoSinks();
   }
 
@@ -542,7 +553,7 @@ final class Session {
       _videoSurface = null;
     }
     await _platform.setCameraEnabledNative(enabled);
-    if (enabled) {
+    if (enabled && _cameraGraphStarted) {
       _videoSurface = _platform.lastVideoSurface;
       if (turningOn && _videoSurface != null) {
         _videoPathGeneration++;
@@ -713,7 +724,7 @@ final class Session {
   }
 
   void _onVideoSurface(VideoSurface? surface) {
-    if (_stopped || !_cameraEnabled) {
+    if (_stopped || !_cameraEnabled || !_cameraGraphStarted) {
       return;
     }
     _videoSurface = surface;
@@ -777,6 +788,7 @@ final class Session {
       return;
     }
     _cameraId = id;
+    _cameraGraphStarted = true;
     _cameraEnabled = true;
     _videoMuted = false;
     _videoUnavailableReason = null;
@@ -1128,16 +1140,22 @@ final class Session {
       }
       _stopped = true;
       _lifecycle = SessionLifecycle.stopped;
-      try {
-        await _platform.stopCameraNative();
-        await _platform.stopScreenShareNative();
-        await _stopNativeBounded();
-      } on Object catch (error, stack) {
-        _logger.warning(
-          PipelineLog.line(PipelineLog.stopped, {'result': 'teardownFailed'}),
-          error,
-          stack,
-        );
+      // Each step runs whether or not the one before threw: the native stop
+      // ends the adapter's per-Session state, so it must never be skipped.
+      for (final step in <Future<void> Function()>[
+        _platform.stopCameraNative,
+        _platform.stopScreenShareNative,
+        _stopNativeBounded,
+      ]) {
+        try {
+          await step();
+        } on Object catch (error, stack) {
+          _logger.warning(
+            PipelineLog.line(PipelineLog.stopped, {'result': 'teardownFailed'}),
+            error,
+            stack,
+          );
+        }
       }
       _releaseVideoSinks();
       _releaseScreenVideoSinks();
@@ -1191,6 +1209,11 @@ final class Session {
   }
 
   Uint8List _fromNativeCapture(Uint8List bytes) {
+    if (!_captureFramesNative) {
+      // A Capture source that is not the OS one already speaks the capture
+      // Format (ADR-0035).
+      return bytes;
+    }
     final native = _nativeCaptureFormat ?? captureFormat;
     if (native == captureFormat) {
       return bytes;
@@ -1445,8 +1468,10 @@ final class Session {
     if (_cameraEnabled && cameraSend) {
       await _platform.selectCameraNative(nextId);
       _cameraId = nextId;
-      _nativeVideoFormat = _platform.lastNativeVideoFormat;
-      final surface = _platform.lastVideoSurface;
+      if (_cameraGraphStarted) {
+        _nativeVideoFormat = _platform.lastNativeVideoFormat;
+      }
+      final surface = _cameraGraphStarted ? _platform.lastVideoSurface : null;
       if (surface != null) {
         _videoSurface = surface;
       }

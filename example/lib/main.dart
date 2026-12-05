@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_ai_communications/debug.dart';
 import 'package:flutter_ai_communications/flutter_ai_communications.dart';
 import 'package:flutter_ai_communications_webrtc/flutter_ai_communications_webrtc.dart';
 import 'package:flutter_ai_communications_example/echo/echo_transport.dart';
@@ -24,6 +25,20 @@ import 'package:flutter_skill/flutter_skill.dart';
 import 'package:logging/logging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// English names for the injected Endpoints. The library holds no display
+/// text (ADR-0005); the example supplies it, for debug builds only.
+///
+/// `--dart-define=FAC_DEBUG_VIRTUAL_ONLY=true` starts virtual-only and locks it,
+/// so a run opens no real audio device, camera or screen. A define can only narrow: it cannot turn the
+/// harness on, only `kDebugMode` and the one call below do.
+const _virtualOnly = bool.fromEnvironment('FAC_DEBUG_VIRTUAL_ONLY');
+const _debugOptions = FacDebugOptions(
+  captureName: 'Injected microphone (test)',
+  renderName: 'Injected output (silent, test)',
+  override: _virtualOnly ? FacEndpointOverride.virtualOnly() : null,
+  lockOverride: _virtualOnly,
+);
+
 void main() async {
   // FlutterSkillBinding is not a WidgetsBinding; initialize ServicesBinding
   // before any platform EventChannel listen (loopback wrap).
@@ -40,9 +55,12 @@ void main() async {
   };
   _installAgentBindings();
   LoopbackCommunicationsPlatform.wrapRegistered();
+  final manager = CommunicationsManager();
+  // The Debug harness (ADR-0035): debug builds only, one guarded call.
+  if (kDebugMode) FacDebugHarness.install(manager, options: _debugOptions);
   runApp(
     ExampleApp(
-      manager: CommunicationsManager(),
+      manager: manager,
       preferenceStore: await _loadPreferenceStore(),
       webRtcLoopback: FlutterWebRtcLoopback(),
     ),

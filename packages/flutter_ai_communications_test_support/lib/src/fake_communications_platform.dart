@@ -1,18 +1,9 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 
-import 'camera_permission.dart';
-import 'endpoint_catalog_replay.dart';
-import 'flutter_ai_communications_platform.dart';
-import 'isolation.dart';
-import 'microphone_permission.dart';
-import 'native_graph_start.dart';
-import 'native_processor_result.dart';
-import 'platform_events.dart';
-import 'screen_permission.dart';
-import 'still_frame.dart';
 
 /// In-memory adapter for tests. Does not touch a real device.
 final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {

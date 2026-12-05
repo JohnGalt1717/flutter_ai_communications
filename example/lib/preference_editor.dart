@@ -135,7 +135,15 @@ final class PreferenceEditor extends StatelessWidget {
                 ),
                 IconButton(
                   key: Key('pref-row-up-${render.id}'),
-                  onPressed: effectiveIndex <= 0
+                  // An unranked row is ranked by its first up tap, last in the
+                  // list; every later tap moves it up. Any row with a capture
+                  // mate can be ranked this way, not only the ones already in
+                  // the draft. A render with no mate needs a capture chip.
+                  onPressed: effectiveIndex < 0
+                      ? (_hasMate(render, complete)
+                            ? () => _setEnabled(render, true, complete)
+                            : null)
+                      : effectiveIndex == 0
                       ? null
                       : () => _move(render.id, -1),
                   icon: const Icon(Icons.arrow_upward),
@@ -170,6 +178,10 @@ final class PreferenceEditor extends StatelessWidget {
       ),
     );
   }
+
+  bool _hasMate(Endpoint render, bool complete) =>
+      complete ||
+      catalog.any((item) => item.pairId == render.pairId && item.isCapture);
 
   void _setEnabled(Endpoint render, bool enabled, bool complete) {
     final entries = _editableEntries();

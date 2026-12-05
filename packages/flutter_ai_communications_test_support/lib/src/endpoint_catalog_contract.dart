@@ -6,6 +6,8 @@ import 'package:flutter_ai_communications_platform_interface/flutter_ai_communic
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'fake_communications_platform.dart';
+
 /// One behavior of the `endpointCatalog` contract (ADR-0034).
 enum EndpointCatalogCase {
   /// A new subscriber gets the current catalog first.
