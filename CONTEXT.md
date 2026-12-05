@@ -346,14 +346,6 @@ _Avoid_: ADM (alone), dummy device, null device, fake audio device
 The audio track a Peer link sends for system audio on screen send. It is never mixed into the Capture stream (ADR-0023) and stops with screen send.
 _Avoid_: system audio stream, desktop audio, mixed audio
 
-**Debug harness**:
-The debug-only entry into a running Session for automation: compiled only under `kDebugMode`, in one debug folder, reached through one guarded host call and `ext.fac.*` service extensions, with a directory of files to inject and taps to write. The release-AOT marker guard proves none of it ships (ADR-0035, #168).
-_Avoid_: test mode, mock mode, backdoor
-
-**Injected capture source**:
-A debug-only source at the head of the Capture stream: PCM from a file in the Debug harness directory or a generated signal, paced like a microphone, in place of the capture device. Everything after it is real: Mute, the Sound floor, the Render gate, the Capture connector, the AI tap, and every Peer link (ADR-0035, #168).
-_Avoid_: fake mic, virtual microphone (that is an OS device), mock capture
-
 **Injected camera source**:
 A debug-only source at the head of the camera Production video path: frames from a file in the Debug harness directory or a generated pattern that carries a frame counter, in place of the camera. Everything after it is real: Video processor, Video surface, Still, and the Send track on every Peer link.
 _Avoid_: fake camera, virtual camera (that is an OS device), test pattern (as the type name)
@@ -365,10 +357,6 @@ _Avoid_: fake screen, virtual display
 **Synthetic endpoint event**:
 A debug-only Endpoint catalog or OS route event the Debug harness emits as if the OS had: an Endpoint added or removed, the OS default moved, capabilities changed, or a route moved. Everything above the native graph reacts for real; the OS route does not move.
 _Avoid_: fake device, mock event, device switch (that is a real one)
-
-**Playback tap**:
-A debug-only copy of exactly what Session playback rendered, AI voice and Far-end audio after mixing and Duck, written to the Debug harness directory. Silent render sends it there instead of to the speaker, so a device under test makes no sound.
-_Avoid_: render tap, playout tap, loopback, recording
 
 **Silent render**:
 A debug-only Session playback mode that writes to the Playback tap and to no output device, so a device under test makes no sound and its volume is never touched.
