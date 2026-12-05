@@ -385,7 +385,7 @@ void main() {
     });
 
     test(
-      'playback and flush reach a real render only without virtual-only',
+      'a real graph keeps playing and flushing after virtual-only is on',
       () async {
         final d = decorator();
         expect(
@@ -397,10 +397,17 @@ void main() {
 
         d.setOverride(const FacEndpointOverride.virtualOnly());
         await d.play(tonePcm(milliseconds: 20));
+        expect(platform.played, hasLength(2));
         await d.flushPlayback();
+        expect(platform.flushPlaybackCalls, 1);
 
-        expect(platform.played, hasLength(1));
-        expect(platform.flushPlaybackCalls, 0);
+        // The next Session is the one the override moves: once this one stops,
+        // virtual-only refuses a real start.
+        await d.stopNative();
+        expect(
+          await d.startNative(renderId: 'speaker-out'),
+          NativeGraphStart.unavailable,
+        );
       },
     );
 
@@ -574,5 +581,123 @@ void main() {
         FacDebugOptions.hardMaxCallsPerSecond,
       );
     });
+  });
+
+  group('a Session keeps the decision it started with', () {
+    test(
+      'a real Session can still turn everything OFF after virtual-only is on',
+      () async {
+        final handle = install();
+        final session =
+            (await manager.start(cameraSend: true, purpose: 'meeting'))
+                as StartReady;
+        final s = session.session;
+        expect(platform.cameraRunning, isTrue);
+        final screen = await s.startScreenShare(
+          'display-0',
+          includeSystemAudio: true,
+        );
+        expect(screen, isA<ScreenShareReady>());
+        expect(platform.includeSystemAudio, isTrue);
+
+        handle.setOverride(const FacEndpointOverride.virtualOnly());
+        await s.muteVideo();
+        await s.setCameraEnabled(false);
+        await s.setIncludeSystemAudio(false);
+        await s.stopScreenShare();
+
+        expect(s.isCameraEnabled, isFalse);
+        expect(platform.cameraRunning, isFalse, reason: 'the camera is closed');
+        expect(platform.muteVideo, isTrue);
+        expect(platform.includeSystemAudio, isFalse);
+        expect(platform.indicatedScreenSourceId, isNull);
+        await s.stop();
+        expect(platform.cameraRunning, isFalse);
+      },
+    );
+
+    test(
+      'a virtual-only Session stays virtual after the override is cleared',
+      () async {
+        final handle = install(
+          options: const FacDebugOptions(
+            override: FacEndpointOverride.virtualOnly(),
+          ),
+        );
+        final started =
+            (await manager.start(cameraSend: true, purpose: 'meeting'))
+                as StartReady;
+        final s = started.session;
+
+        handle.setOverride(null);
+        await s.setCameraEnabled(true);
+        await s.selectCamera('back');
+        final screen = await s.startScreenShare('display-0');
+        await s.setIncludeSystemAudio(true);
+
+        expect(platform.cameraRunning, isFalse);
+        expect(platform.startCameraCalls, 0);
+        expect(platform.startScreenShareCalls, 0);
+        expect(screen, isNot(isA<ScreenShareReady>()));
+        expect(platform.includeSystemAudio, isFalse);
+        expect(platform.startNativeCalls, 0);
+        expect(platform.permissionRequests, 0);
+
+        // Only the next Session sees the cleared override.
+        await s.stop();
+        final next =
+            (await manager.start(cameraSend: true, purpose: 'meeting'))
+                as StartReady;
+        expect(platform.startNativeCalls, 1);
+        expect(platform.cameraRunning, isTrue);
+        await next.session.stop();
+      },
+    );
+
+    test('a video-only Session keeps its decision too', () async {
+      final handle = install();
+      final started =
+          (await manager.start(
+                direction: SessionDirection.none,
+                cameraSend: true,
+                purpose: 'meeting',
+              ))
+              as StartReady;
+      final s = started.session;
+      expect(platform.cameraRunning, isTrue);
+
+      handle.setOverride(const FacEndpointOverride.virtualOnly());
+      await s.setCameraEnabled(false);
+
+      expect(platform.cameraRunning, isFalse);
+      await s.stop();
+    });
+
+    test(
+      'a video-only virtual-only Session cannot be reopened by clearing',
+      () async {
+        final handle = install(
+          options: const FacDebugOptions(
+            override: FacEndpointOverride.virtualOnly(),
+          ),
+        );
+        final started =
+            (await manager.start(
+                  direction: SessionDirection.none,
+                  cameraSend: true,
+                  cameraEnabled: false,
+                  purpose: 'meeting',
+                ))
+                as StartReady;
+        final s = started.session;
+        // A refused camera start is the Session's decision.
+        handle.setOverride(null);
+
+        await s.setCameraEnabled(true);
+
+        expect(platform.cameraRunning, isFalse);
+        await s.stop();
+      },
+    );
   });
 }

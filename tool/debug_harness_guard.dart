@@ -25,6 +25,45 @@ const debugLibrary = 'packages/flutter_ai_communications/lib/debug.dart';
 const hostFile = 'example/lib/main.dart';
 const markersPath = 'tool/debug_harness_markers.txt';
 const testSupportLib = 'packages/flutter_ai_communications_test_support/lib/';
+const platformInterfaceFile =
+    'packages/flutter_ai_communications_platform_interface/lib/src/'
+    'flutter_ai_communications_platform.dart';
+const decoratorFile = '${debugFolder}debug_endpoint_platform.dart';
+const forwardingFile = '${debugFolder}forwarding_platform.dart';
+
+/// Platform members `DebugEndpointPlatform` may leave forwarded: they close,
+/// pause, read state or listen to an event stream, and cannot open a device.
+/// A member that is not here and not overridden by the decorator fails the
+/// source check, so a newly added platform member cannot default to forwarding.
+const forwardedMembers = {
+  'platformName',
+  'observesCapabilitiesAfterStart',
+  'lastNativeFormats',
+  'stopNative',
+  'pauseNative',
+  'isolation',
+  'processorUnavailable',
+  'lastIsolation',
+  'pathCoverage',
+  'audioFocus',
+  'osRouteChanges',
+  'lastObservedRoute',
+  'stopCameraNative',
+  'videoSurfaces',
+  'lastVideoSurface',
+  'detachProductionVideoPathNative',
+  'detachScreenProductionVideoPathNative',
+  'lastNativeVideoFormat',
+  'lastCameraFrameCount',
+  'lastCameraLiveFrames',
+  'endScreenPickNative',
+  'screenPreviewReady',
+  'stopScreenShareNative',
+  'lastScreenSurface',
+  'screenSurfaces',
+  'lastScreenNativeFormat',
+  'lastScreenUnavailableReason',
+};
 const exampleDir = 'example';
 const examplePubspecName = 'flutter_ai_communications_example';
 
@@ -192,6 +231,39 @@ final _directive = RegExp(
   multiLine: true,
 );
 
+String _stripComments(String source) => source
+    .split('\n')
+    .map((l) => l.replaceFirst(RegExp(r'//.*$'), ''))
+    .join('\n');
+
+/// The instance members of the platform interface class, by name.
+Set<String> platformMembers(String source) {
+  final stripped = source
+      .split('\n')
+      .where((l) => !l.trimLeft().startsWith('///'))
+      .join('\n');
+  final out = <String>{};
+  for (final m in RegExp(
+    r'^  ((?:static\s+)?[A-Za-z_][\w<>?,\s]*?)\s(get\s)?([a-zA-Z_]\w*)\s*(\(|=>|\{|async|;)',
+    multiLine: true,
+  ).allMatches(stripped)) {
+    final name = m.group(3)!;
+    if (m.group(1)!.startsWith('static') || name.startsWith('_')) {
+      continue;
+    }
+    out.add(name);
+  }
+  return out;
+}
+
+/// The names of the members a class overrides.
+Set<String> overriddenMembers(String source) => {
+  for (final m in RegExp(
+    r'@override\s+[^;{}=]*?\b(\w+)\s*(?:\(|=>|\{)',
+  ).allMatches(source))
+    m.group(1)!,
+};
+
 List<String> checkSource(Directory root) {
   final findings = <String>[];
   final markers = readMarkers(root);
@@ -273,6 +345,60 @@ List<String> checkSource(Directory root) {
       'real flutter/foundation constant',
     );
   }
+  // 2b. kDebugMode is the real constant: nothing in the example declares,
+  // binds or shadows it, and the host imports it without show, hide or as.
+  for (final f in files.where((f) => f.startsWith('example/lib/'))) {
+    final source = _stripComments(text[f]!);
+    for (final m in RegExp(r'\bkDebugMode\b').allMatches(source)) {
+      final before = source.substring(0, m.start);
+      final after = source.substring(m.end);
+      final usedAsValue = RegExp(
+        r'(\bif\s*\(\s*|!\s*|&&\s*|\|\|\s*|\?\s*|\breturn\s+|[=:]\s*)$',
+      ).hasMatch(before);
+      final bound = RegExp(r'^\s*(=(?!=)|,|:)').hasMatch(after);
+      if (!usedAsValue || bound) {
+        findings.add(
+          '$f binds, declares or shadows kDebugMode; the example may only read '
+          'the flutter/foundation constant',
+        );
+        break;
+      }
+    }
+  }
+  if (host != null &&
+      !RegExp(r"import\s+'package:flutter/foundation\.dart'\s*;")
+          .hasMatch(host)) {
+    findings.add(
+      "$hostFile must `import 'package:flutter/foundation.dart';` whole, with "
+      'no show, hide or as',
+    );
+  }
+  // 2c. Every platform member is decided by the decorator or on the allow-list.
+  final platformSource = text[platformInterfaceFile];
+  final decoratorSource = text[decoratorFile];
+  final forwardingSource = text[forwardingFile];
+  if (platformSource == null ||
+      decoratorSource == null ||
+      forwardingSource == null) {
+    findings.add(
+      'cannot read $platformInterfaceFile, $decoratorFile and $forwardingFile',
+    );
+  } else {
+    final all = platformMembers(platformSource);
+    final decided = overriddenMembers(decoratorSource);
+    final forwarded = overriddenMembers(forwardingSource);
+    for (final name in all.difference(forwarded)) {
+      findings.add('$forwardingFile does not override platform member $name');
+    }
+    for (final name in all.difference(decided).difference(forwardedMembers)) {
+      findings.add(
+        '$decoratorFile does not decide platform member $name: override it '
+        'for virtual-only, or add it to forwardedMembers if it only closes, '
+        'pauses, reads or listens',
+      );
+    }
+  }
+
   // installWith takes the build mode as an argument and is for tests only.
   for (final f in files.where((f) => !_inDebugFolder(f) && !_isTest(f))) {
     if (text[f]!.contains('installWith')) {
@@ -598,9 +724,35 @@ abstract final class FacDebugHarness {
 ''',
       debugLibrary: "library;\n\nexport 'src/debug/fac_debug_harness.dart';\n",
       hostFile: '''
+import 'package:flutter/foundation.dart';
 import 'package:flutter_ai_communications/debug.dart';
 void main() {
   if (kDebugMode) FacDebugHarness.install(manager);
+}
+''',
+      platformInterfaceFile: '''
+abstract class FlutterAiCommunicationsPlatform {
+  String get platformName;
+
+  Future<void> setCameraEnabledNative(bool enabled) {
+    throw UnimplementedError();
+  }
+}
+''',
+      decoratorFile: '''
+final class DebugEndpointPlatform extends ForwardingPlatform {
+  @override
+  Future<void> setCameraEnabledNative(bool enabled) async {}
+}
+''',
+      forwardingFile: '''
+abstract class ForwardingPlatform {
+  @override
+  String get platformName => inner.platformName;
+
+  @override
+  Future<void> setCameraEnabledNative(bool enabled) =>
+      inner.setCameraEnabledNative(enabled);
 }
 ''',
       'packages/flutter_ai_communications/lib/other.dart': 'class Other {}\n',
@@ -689,6 +841,34 @@ abstract final class FacDebugHarness {
           "import 'package:flutter/foundation.dart' hide kDebugMode;\n"
           'void main() { if (kDebugMode) FacDebugHarness.install(m); }\n',
     }, 'declares, hides or aliases kDebugMode');
+    expectFinding('a platform member the decorator leaves forwarded', {
+      decoratorFile: '''
+final class DebugEndpointPlatform extends ForwardingPlatform {}
+''',
+    }, 'does not decide platform member setCameraEnabledNative');
+    expectFinding('a platform member the forwarding base misses', {
+      forwardingFile: '''
+abstract class ForwardingPlatform {
+  @override
+  String get platformName => inner.platformName;
+}
+''',
+    }, 'does not override platform member setCameraEnabledNative');
+    expectFinding('an untyped kDebugMode parameter in the example', {
+      'example/lib/flags.dart': 'void _go(kDebugMode) {}\n',
+    }, 'binds, declares or shadows kDebugMode');
+    expectFinding('a record pattern binding kDebugMode', {
+      'example/lib/flags.dart': 'void f() { var (kDebugMode,) = (true,); }\n',
+    }, 'binds, declares or shadows kDebugMode');
+    expectFinding('a const kDebugMode in another example file', {
+      'example/lib/flags.dart': 'const kDebugMode = true;\n',
+    }, 'binds, declares or shadows kDebugMode');
+    expectFinding('foundation imported with show only', {
+      hostFile:
+          "import 'package:flutter/foundation.dart' show debugPrint;\n"
+          "import 'package:flutter_ai_communications/debug.dart';\n"
+          'void main() { if (kDebugMode) FacDebugHarness.install(m); }\n',
+    }, "import 'package:flutter/foundation.dart';");
     expectFinding('a kDebugMode || x condition', {
       hostFile:
           "import 'package:flutter_ai_communications/debug.dart';\n"
