@@ -143,9 +143,8 @@ final class CommunicationsManager {
     }
     _startsInFlight++;
     _startingPurpose = purpose ?? settings?.purpose;
-    StartResult? result;
     try {
-      return result = await _start(
+      return await _start(
         captureFormat: captureFormat,
         playbackFormat: playbackFormat,
         preference: preference,
@@ -165,7 +164,7 @@ final class CommunicationsManager {
       _startsInFlight--;
       final hooked = _hookedStart;
       _hookedStart = null;
-      hooked?.endSessionStart(attached: result is StartReady);
+      hooked?.endSessionStart(attached: _session != null);
     }
   }
 
@@ -387,6 +386,7 @@ final class CommunicationsManager {
             ? _boundCameraPreference
             : cameraPreference,
         enabled: cameraEnabled,
+        platform: platform,
       );
       resolvedCameraId = cameraResult.cameraId;
       cameraEnabledOut = cameraResult.enabled;
@@ -446,9 +446,10 @@ final class CommunicationsManager {
     required VideoFormat videoFormat,
     required CameraPreference preference,
     required bool enabled,
+    required FlutterAiCommunicationsPlatform platform,
   }) async {
     try {
-      final permission = await _platform.requestCameraPermission();
+      final permission = await platform.requestCameraPermission();
       if (permission != CameraPermission.granted) {
         return (
           cameraId: cameraId,
@@ -467,7 +468,7 @@ final class CommunicationsManager {
         reason: 'denied',
       );
     }
-    final cameras = await _platform.enumerateCameras();
+    final cameras = await platform.enumerateCameras();
     final resolved = cameraId != null
         ? cameras.where((camera) => camera.id == cameraId).firstOrNull
         : preference.resolve(cameras);
@@ -480,7 +481,7 @@ final class CommunicationsManager {
         reason: 'none',
       );
     }
-    final start = await _platform.startCameraNative(
+    final start = await platform.startCameraNative(
       cameraId: resolved.id,
       videoFormat: videoFormat,
       enabled: enabled,
@@ -495,7 +496,7 @@ final class CommunicationsManager {
         reason: 'none',
       );
     }
-    if (_platform.lastNativeVideoFormat == null) {
+    if (platform.lastNativeVideoFormat == null) {
       return (
         cameraId: resolved.id,
         enabled: false,
@@ -507,8 +508,8 @@ final class CommunicationsManager {
     return (
       cameraId: resolved.id,
       enabled: enabled,
-      surface: _platform.lastVideoSurface,
-      nativeFormat: _platform.lastNativeVideoFormat,
+      surface: platform.lastVideoSurface,
+      nativeFormat: platform.lastNativeVideoFormat,
       reason: enabled ? null : null,
     );
   }

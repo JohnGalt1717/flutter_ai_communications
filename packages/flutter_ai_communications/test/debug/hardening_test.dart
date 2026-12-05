@@ -70,6 +70,15 @@ void main() {
           (result as StartReady).session.diagnostics.desired.captureId,
           FacDebugEndpoints.captureId,
         );
+
+        // And the Session it made stays closed to the camera and the screen.
+        final s = result.session;
+        await s.enableVideo();
+        final screen = await s.startScreenShare('display-0');
+        expect(platform.startCameraCalls, 0);
+        expect(platform.cameraPermissionRequests, 0);
+        expect(platform.startScreenShareCalls, 0);
+        expect(screen, isNot(isA<ScreenShareReady>()));
       },
     );
 
@@ -1028,6 +1037,117 @@ void main() {
     );
   });
 
+  group('a virtual start keeps the latch it began with', () {
+    test(
+      'A: clearing between begin and the native start, no camera send',
+      () async {
+        final handle = install(
+          options: const FacDebugOptions(
+            override: FacEndpointOverride.virtualOnly(),
+          ),
+        );
+
+        final pending = manager.start(purpose: 'meeting');
+        handle.setOverride(null);
+        final s = ((await pending) as StartReady).session;
+        await s.enableVideo();
+        final screen = await s.startScreenShare('display-0');
+
+        expect(platform.startCameraCalls, 0);
+        expect(platform.cameraPermissionRequests, 0);
+        expect(platform.startScreenShareCalls, 0);
+        expect(screen, isNot(isA<ScreenShareReady>()));
+        await s.stop();
+      },
+    );
+
+    test(
+      'B: the same with camera send opens no camera inside start()',
+      () async {
+        final handle = install(
+          options: const FacDebugOptions(
+            override: FacEndpointOverride.virtualOnly(),
+          ),
+        );
+
+        final pending = manager.start(cameraSend: true, purpose: 'meeting');
+        handle.setOverride(null);
+        final s = ((await pending) as StartReady).session;
+
+        expect(platform.startCameraCalls, 0);
+        expect(platform.cameraPermissionRequests, 0);
+        expect(s.videoSurface, isNull);
+        expect(s.isSendingVideo, isFalse);
+        await s.enableVideo();
+        expect(platform.startCameraCalls, 0);
+        await s.stop();
+      },
+    );
+  });
+
+  group('a Session ends its latch even when a stop step throws', () {
+    test('stopNative still runs when stopCameraNative throws', () async {
+      final throwing = _StopCameraThrows(platform);
+      manager = CommunicationsManager(platform: throwing);
+      final handle = install(
+        options: const FacDebugOptions(
+          override: FacEndpointOverride.virtualOnly(),
+        ),
+      );
+      final s =
+          ((await manager.start(purpose: 'meeting')) as StartReady).session;
+      expect(handle.isVirtualSession, isTrue);
+
+      await s.stop();
+
+      expect(handle.isVirtualSession, isFalse);
+    });
+
+    test('and a real graph is stopped', () async {
+      manager = CommunicationsManager(platform: _StopCameraThrows(platform));
+      final s =
+          ((await manager.start(purpose: 'meeting')) as StartReady).session;
+      expect(platform.nativeRunning, isTrue);
+
+      await s.stop();
+
+      expect(platform.nativeRunning, isFalse);
+    });
+  });
+
+  group('the end hook follows the Session, not the start result', () {
+    test(
+      'a throw after the Session is attached still reports it attached',
+      () async {
+        final recorder = _ProcessorThrows(platform);
+        final other = CommunicationsManager(platform: recorder);
+
+        await expectLater(
+          other.start(
+            cameraSend: true,
+            videoProcessor: const BlurVideoProcessor(intensity: 50),
+            purpose: 'meeting',
+          ),
+          throwsA(isA<StateError>()),
+        );
+
+        expect(other.session, isNotNull, reason: 'the Session is live');
+        expect(recorder.ended, [true]);
+        await other.session!.stop();
+      },
+    );
+
+    test('a start that attaches nothing reports it', () async {
+      final recorder = _ProcessorThrows(platform);
+      final other = CommunicationsManager(platform: recorder);
+      platform.permission = MicrophonePermission.denied;
+
+      expect(await other.start(), isA<StartDenied>());
+
+      expect(recorder.ended, [false]);
+    });
+  });
+
   group('a Session latches closed at its start, whatever its direction', () {
     test(
       'a direction-none Session with no ask cannot open a camera or screen after the override is cleared',
@@ -1222,4 +1342,35 @@ final class _RecordingSink implements VideoSink {
 
   @override
   void onVideoPath(VideoPathSnapshot snapshot) => snapshots.add(snapshot);
+}
+
+/// An adapter whose camera stop throws, for the teardown order.
+final class _StopCameraThrows extends ForwardingPlatform {
+  _StopCameraThrows(super.inner);
+
+  @override
+  Future<void> stopCameraNative() async {
+    throw StateError('the camera would not stop');
+  }
+}
+
+/// An adapter that records how each start ended and whose Video processor
+/// apply throws, so a start fails after its Session is attached.
+final class _ProcessorThrows extends ForwardingPlatform {
+  _ProcessorThrows(super.inner);
+
+  final ended = <bool>[];
+
+  @override
+  void endSessionStart({required bool attached}) {
+    ended.add(attached);
+    super.endSessionStart(attached: attached);
+  }
+
+  @override
+  Future<NativeProcessorResult> setVideoProcessorNative(
+    VideoProcessor processor,
+  ) async {
+    throw StateError('the processor would not apply');
+  }
 }

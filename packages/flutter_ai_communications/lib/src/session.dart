@@ -1140,16 +1140,22 @@ final class Session {
       }
       _stopped = true;
       _lifecycle = SessionLifecycle.stopped;
-      try {
-        await _platform.stopCameraNative();
-        await _platform.stopScreenShareNative();
-        await _stopNativeBounded();
-      } on Object catch (error, stack) {
-        _logger.warning(
-          PipelineLog.line(PipelineLog.stopped, {'result': 'teardownFailed'}),
-          error,
-          stack,
-        );
+      // Each step runs whether or not the one before threw: the native stop
+      // ends the adapter's per-Session state, so it must never be skipped.
+      for (final step in <Future<void> Function()>[
+        _platform.stopCameraNative,
+        _platform.stopScreenShareNative,
+        _stopNativeBounded,
+      ]) {
+        try {
+          await step();
+        } on Object catch (error, stack) {
+          _logger.warning(
+            PipelineLog.line(PipelineLog.stopped, {'result': 'teardownFailed'}),
+            error,
+            stack,
+          );
+        }
       }
       _releaseVideoSinks();
       _releaseScreenVideoSinks();

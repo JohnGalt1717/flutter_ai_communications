@@ -135,7 +135,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   }
 
   /// Records a refused ask as the Session's, and answers closed.
-  bool _refuse() => _latchedClosed = _sessionLive;
+  bool _refuse() => _latchedClosed = _latchedClosed || _sessionLive;
 
   List<Endpoint> _overlay(List<Endpoint> real) {
     final injected = FacDebugEndpoints.catalog(
@@ -254,7 +254,6 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       );
       if (started == NativeGraphStart.started) {
         _sessionLive = true;
-        _latchedClosed = false;
       }
       return started;
     }
@@ -268,7 +267,9 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     }
     _virtual = true;
     _sessionLive = true;
-    _latchedClosed = _virtualOnly;
+    // The latch the start began with only goes up: a virtual start never lowers
+    // it, whatever the override says by now.
+    _latchedClosed = _latchedClosed || _virtualOnly;
     _captureId = captureId;
     _renderId = renderId;
     _playbackFormat = playbackFormat;
