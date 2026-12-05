@@ -344,7 +344,17 @@ final class CommunicationsManager {
         // Observed capabilities: the idle catalog above predates them and the
         // Session is not yet listening for the platform's post-start push.
         if (platform.observesCapabilitiesAfterStart) {
-          catalog = await platform.enumerateEndpoints();
+          // A failed re-read must not strand the running graph: the catalog
+          // read before the start is still the right one to start the Session on.
+          try {
+            catalog = await platform.enumerateEndpoints();
+          } on Object catch (error, stack) {
+            _logger.warning(
+              PipelineLog.line(PipelineLog.catalog, {'result': 'rereadFailed'}),
+              error,
+              stack,
+            );
+          }
         }
       }
     } finally {

@@ -49,6 +49,9 @@ const forwardedMembers = {
   'osRouteChanges',
   'lastObservedRoute',
   'stopCameraNative',
+  'pollCameraNative',
+  'attachProductionVideoPathNative',
+  'attachScreenProductionVideoPathNative',
   'videoSurfaces',
   'lastVideoSurface',
   'detachProductionVideoPathNative',
@@ -244,7 +247,7 @@ Set<String> platformMembers(String source) {
       .join('\n');
   final out = <String>{};
   for (final m in RegExp(
-    r'^  ((?:static\s+)?[A-Za-z_][\w<>?,\s]*?)\s(get\s)?([a-zA-Z_]\w*)\s*(\(|=>|\{|async|;)',
+    r'^  ((?:static\s+)?[A-Za-z_][\w<>?,\s()]*?)\s(get\s)?([a-zA-Z_]\w*)\s*(\(|=>|\{|async|;|=(?!=))',
     multiLine: true,
   ).allMatches(stripped)) {
     final name = m.group(3)!;
@@ -259,7 +262,7 @@ Set<String> platformMembers(String source) {
 /// The names of the members a class overrides.
 Set<String> overriddenMembers(String source) => {
   for (final m in RegExp(
-    r'@override\s+[^;{}=]*?\b(\w+)\s*(?:\(|=>|\{)',
+    r'@override\s+[^;{}=]*?\b(\w+)\s*(?:\(|=>|\{|=)',
   ).allMatches(source))
     m.group(1)!,
 };
@@ -737,12 +740,27 @@ abstract class FlutterAiCommunicationsPlatform {
   Future<void> setCameraEnabledNative(bool enabled) {
     throw UnimplementedError();
   }
+
+  Future<(int, int)> openPairNative() async => (1, 2);
+
+  Future<Map<String, (int, int)>> openMapNative() async => {};
+
+  late final Stream<int> openField = const Stream.empty();
 }
 ''',
       decoratorFile: '''
 final class DebugEndpointPlatform extends ForwardingPlatform {
   @override
   Future<void> setCameraEnabledNative(bool enabled) async {}
+
+  @override
+  Future<(int, int)> openPairNative() async => (0, 0);
+
+  @override
+  Future<Map<String, (int, int)>> openMapNative() async => {};
+
+  @override
+  late final Stream<int> openField = const Stream.empty();
 }
 ''',
       forwardingFile: '''
@@ -753,6 +771,15 @@ abstract class ForwardingPlatform {
   @override
   Future<void> setCameraEnabledNative(bool enabled) =>
       inner.setCameraEnabledNative(enabled);
+
+  @override
+  Future<(int, int)> openPairNative() => inner.openPairNative();
+
+  @override
+  Future<Map<String, (int, int)>> openMapNative() => inner.openMapNative();
+
+  @override
+  late final Stream<int> openField = inner.openField;
 }
 ''',
       'packages/flutter_ai_communications/lib/other.dart': 'class Other {}\n',
@@ -846,6 +873,27 @@ abstract final class FacDebugHarness {
 final class DebugEndpointPlatform extends ForwardingPlatform {}
 ''',
     }, 'does not decide platform member setCameraEnabledNative');
+    for (final member in ['openPairNative', 'openMapNative', 'openField']) {
+      const lines = {
+        'openPairNative': '  @override\n  Future<(int, int)> openPairNative() async => (0, 0);\n',
+        'openMapNative': '  @override\n  Future<Map<String, (int, int)>> openMapNative() async => {};\n',
+        'openField': '  @override\n  late final Stream<int> openField = const Stream.empty();\n',
+      };
+      final others = [
+        for (final e in lines.entries)
+          if (e.key != member) e.value,
+      ].join('\n');
+      expectFinding('a $member the decorator leaves forwarded', {
+        decoratorFile:
+            '''
+final class DebugEndpointPlatform extends ForwardingPlatform {
+  @override
+  Future<void> setCameraEnabledNative(bool enabled) async {}
+
+$others}
+''',
+      }, 'does not decide platform member $member');
+    }
     expectFinding('a platform member the forwarding base misses', {
       forwardingFile: '''
 abstract class ForwardingPlatform {

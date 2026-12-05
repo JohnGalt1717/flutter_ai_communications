@@ -91,23 +91,27 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
 
   bool get _virtualOnly => _override?.virtualOnly ?? false;
 
-  /// Whether the Session now running was started under virtual-only. Decided
-  /// once, when its first native start opens (audio, camera or screen), and
-  /// kept until it stops: a Session that started real keeps every call, off and
-  /// mute and stop included, whatever the override says later, and a Session
-  /// that started virtual-only never reaches a real device after the override
-  /// is cleared. The override only moves the Sessions started after it. Null
-  /// while no Session is running.
-  bool? _fixedVirtualOnly;
+  /// A sticky "closed" for the Session now running: it started under
+  /// virtual-only, or a camera or screen ask was refused for it. Only the
+  /// closed side is ever stored. An audio start under virtual-only sets it, a
+  /// real audio start clears it, and `stopNative` (or the stop of a video-only
+  /// Session or a Camera preview, when no audio graph runs) ends it. Nothing
+  /// stores an open decision: opening is closed whenever the override is
+  /// virtual-only now, so a Camera preview, a failed start or a Session that
+  /// stopped cannot leave a real-device decision behind.
+  var _latchedClosed = false;
 
   /// Whether a native audio graph (real or virtual) is running for the Session.
   var _audioRunning = false;
 
-  /// What every member that could open or drive a device is gated on: the
-  /// running Session's decision, or the live override when none is running.
-  bool get _closed => _fixedVirtualOnly ?? _virtualOnly;
+  /// Whether a call that could OPEN a device is closed: the override is
+  /// virtual-only now, or the Session started closed. Calls that CLOSE a device
+  /// (stop, off, mute, system audio off, flush, pause) are never gated, so a
+  /// real device is always closable.
+  bool get _closed => _virtualOnly || _latchedClosed;
 
-  void _fix() => _fixedVirtualOnly ??= _virtualOnly;
+  /// Records a refused ask as the Session's, and answers closed.
+  bool _refuse() => _latchedClosed = true;
 
   List<Endpoint> _overlay(List<Endpoint> real) {
     final injected = FacDebugEndpoints.catalog(
@@ -225,7 +229,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
         noiseCancelling: noiseCancelling,
       );
       if (started == NativeGraphStart.started) {
-        _fixedVirtualOnly = false;
+        _latchedClosed = false;
         _audioRunning = true;
       }
       return started;
@@ -239,7 +243,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       return NativeGraphStart.unavailable;
     }
     _virtual = true;
-    _fixedVirtualOnly = _virtualOnly;
+    _latchedClosed = _virtualOnly;
     _audioRunning = true;
     _captureId = captureId;
     _renderId = renderId;
@@ -254,7 +258,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
 
   @override
   Future<void> stopNative() async {
-    _fixedVirtualOnly = null;
+    _latchedClosed = false;
     _audioRunning = false;
     if (_virtual) {
       _virtual = false;
@@ -319,7 +323,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
 
   @override
   Future<void> flushPlayback() async {
-    if (!_virtual && !_closed) {
+    if (!_virtual) {
       await inner.flushPlayback();
     }
   }
@@ -356,8 +360,10 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     await inner.selectEndpoints(captureId: captureId, renderId: renderId);
   }
 
-  // Virtual-only also keeps the camera and the screen shut: no permission is
-  // asked, no catalog is read, no graph starts. Values, never exceptions.
+  // The camera, the screen and the rest of the adapter, decided one member at
+  // a time. A member that could OPEN a device does nothing under `_closed` and
+  // answers with a value; one that CLOSES a device always reaches the adapter;
+  // one that only reads state or listens to an event stream stays forwarded.
   @override
   Future<List<CameraEndpoint>> enumerateCameras() async =>
       _closed ? const [] : inner.enumerateCameras();
@@ -369,9 +375,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   @override
   Future<CameraPermission> requestCameraPermission() async {
     if (_closed) {
-      // A refused camera is still this Session's decision: kept, so clearing
-      // the override later cannot reopen it.
-      _fix();
+      _refuse();
       return CameraPermission.denied;
     }
     return inner.requestCameraPermission();
@@ -384,8 +388,8 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     bool enabled = true,
     bool muted = false,
   }) async {
-    _fix();
     if (_closed) {
+      _refuse();
       return NativeGraphStart.unavailable;
     }
     return inner.startCameraNative(
@@ -400,9 +404,9 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   Future<void> stopCameraNative() async {
     await inner.stopCameraNative();
     // A video-only Session or a Camera preview has no audio stop to end its
-    // decision; with audio running, stopNative ends it.
+    // latch; with audio running, stopNative ends it.
     if (!_audioRunning) {
-      _fixedVirtualOnly = null;
+      _latchedClosed = false;
     }
   }
 
@@ -418,7 +422,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   @override
   Future<ScreenPermission> requestScreenPermission() async {
     if (_closed) {
-      _fix();
+      _refuse();
       return ScreenPermission.denied;
     }
     return inner.requestScreenPermission();
@@ -426,10 +430,11 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
 
   @override
   Future<NativeGraphStart> beginScreenPickNative() async {
-    _fix();
-    return _closed
-        ? NativeGraphStart.unavailable
-        : inner.beginScreenPickNative();
+    if (_closed) {
+      _refuse();
+      return NativeGraphStart.unavailable;
+    }
+    return inner.beginScreenPickNative();
   }
 
   @override
@@ -439,8 +444,8 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     bool cursor = true,
     bool motion = false,
   }) async {
-    _fix();
     if (_closed) {
+      _refuse();
       return NativeGraphStart.unavailable;
     }
     return inner.startScreenShareNative(
@@ -469,16 +474,18 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     }
   }
 
+  /// Off closes the camera and always reaches the adapter; on opens it.
   @override
   Future<void> setCameraEnabledNative(bool enabled) async {
-    if (!_closed) {
+    if (!enabled || !_closed) {
       await inner.setCameraEnabledNative(enabled);
     }
   }
 
+  /// Muting (black frames) always reaches the adapter; unmuting is opening.
   @override
   Future<void> setMuteVideoNative(bool muted) async {
-    if (!_closed) {
+    if (muted || !_closed) {
       await inner.setMuteVideoNative(muted);
     }
   }
@@ -491,29 +498,6 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       : inner.setVideoProcessorNative(processor);
 
   @override
-  Future<void> pollCameraNative() async {
-    if (!_closed) {
-      await inner.pollCameraNative();
-    }
-  }
-
-  @override
-  Future<void> attachProductionVideoPathNative({required String token}) async {
-    if (!_closed) {
-      await inner.attachProductionVideoPathNative(token: token);
-    }
-  }
-
-  @override
-  Future<void> attachScreenProductionVideoPathNative({
-    required String token,
-  }) async {
-    if (!_closed) {
-      await inner.attachScreenProductionVideoPathNative(token: token);
-    }
-  }
-
-  @override
   Future<StillFrame?> captureStillNative() async =>
       _closed ? null : inner.captureStillNative();
 
@@ -521,9 +505,10 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   Future<StillFrame?> captureScreenStillNative() async =>
       _closed ? null : inner.captureScreenStillNative();
 
+  /// Clearing the Share frame closes; pointing it at a source opens.
   @override
   Future<void> indicateScreenSourceNative(String? sourceId) async {
-    if (!_closed) {
+    if (sourceId == null || !_closed) {
       await inner.indicateScreenSourceNative(sourceId);
     }
   }
@@ -532,9 +517,10 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   VideoSurface? screenPreviewNative(String sourceId) =>
       _closed ? null : inner.screenPreviewNative(sourceId);
 
+  /// Off closes the system-audio capture; on opens it.
   @override
   Future<bool> setIncludeSystemAudioNative(bool enabled) async =>
-      _closed ? false : inner.setIncludeSystemAudioNative(enabled);
+      !enabled || !_closed ? inner.setIncludeSystemAudioNative(enabled) : false;
 
   @override
   Future<void> setScreenMotionNative(bool motion) async {

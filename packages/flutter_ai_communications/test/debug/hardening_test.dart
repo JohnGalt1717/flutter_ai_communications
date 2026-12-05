@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_ai_communications/debug.dart';
 import 'package:flutter_ai_communications/flutter_ai_communications.dart';
 import 'package:flutter_ai_communications/src/debug/debug_endpoint_platform.dart';
+import 'package:flutter_ai_communications/src/debug/forwarding_platform.dart';
 import 'package:flutter_ai_communications_test_support/flutter_ai_communications_test_support.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -321,7 +322,6 @@ void main() {
     Future<void> touchEverything(DebugEndpointPlatform d) async {
       await d.setCameraEnabledNative(true);
       await d.selectCameraNative('back');
-      await d.setMuteVideoNative(true);
       await d.pollCameraNative();
       await d.setScreenMotionNative(true);
       await d.setScreenCursorNative(false);
@@ -340,6 +340,7 @@ void main() {
 
         expect(platform.cameraEnabled, isTrue);
         expect(platform.selectedCameraId, 'back');
+        await d.setMuteVideoNative(true);
         expect(platform.muteVideo, isTrue);
         expect(platform.screenMotion, isTrue);
         expect(platform.indicatedScreenSourceId, 'display-0');
@@ -359,11 +360,17 @@ void main() {
       expect(platform.cameraEnabled, enabledBefore);
       expect(platform.cameraRunning, isFalse);
       expect(platform.selectedCameraId, cameraBefore);
-      expect(platform.muteVideo, isFalse);
+      // Closing reaches the adapter; opening does not.
+      await d.setMuteVideoNative(true);
+      expect(platform.muteVideo, isTrue);
+      await d.setMuteVideoNative(false);
+      expect(platform.muteVideo, isTrue);
+      await d.setCameraEnabledNative(false);
+      expect(platform.cameraEnabled, isFalse);
       expect(platform.screenMotion, isFalse);
       expect(platform.indicatedScreenSourceId, isNull);
       expect(platform.openIsolationSettingsCalls, 0);
-      expect(platform.flushPlaybackCalls, 0);
+      expect(platform.flushPlaybackCalls, 1, reason: 'flush closes');
       expect(platform.selectEndpointsCalls, 0);
       expect(await d.setIncludeSystemAudioNative(true), isFalse);
       expect(platform.includeSystemAudio, isFalse);
@@ -385,7 +392,8 @@ void main() {
     });
 
     test(
-      'a real graph keeps playing and flushing after virtual-only is on',
+      'a real graph can still be flushed and stopped, but not opened further, '
+      'once virtual-only is on',
       () async {
         final d = decorator();
         expect(
@@ -396,14 +404,14 @@ void main() {
         expect(platform.played, hasLength(1));
 
         d.setOverride(const FacEndpointOverride.virtualOnly());
-        await d.play(tonePcm(milliseconds: 20));
-        expect(platform.played, hasLength(2));
-        await d.flushPlayback();
+        await d.play(tonePcm(milliseconds: 20)); // Opening: closed.
+        expect(platform.played, hasLength(1));
+        await d.flushPlayback(); // Closing: always reaches the adapter.
         expect(platform.flushPlaybackCalls, 1);
-
-        // The next Session is the one the override moves: once this one stops,
-        // virtual-only refuses a real start.
         await d.stopNative();
+        expect(platform.nativeRunning, isFalse);
+
+        // And the next real start is refused.
         expect(
           await d.startNative(renderId: 'speaker-out'),
           NativeGraphStart.unavailable,
@@ -700,4 +708,173 @@ void main() {
       },
     );
   });
+
+  group(
+    'opening is closed while virtual-only is on; nothing stale opens a device',
+    () {
+      test(
+        'P1: a failed real camera start leaves no open decision behind',
+        () async {
+          final d = DebugEndpointPlatform(
+            platform,
+            source: InjectedCaptureSource(),
+            tap: PlaybackTap(),
+          );
+          platform.cameras = const [];
+          expect(
+            await d.startCameraNative(cameraId: 'front'),
+            NativeGraphStart.unavailable,
+          );
+          expect(platform.startCameraCalls, 1);
+
+          d.setOverride(const FacEndpointOverride.virtualOnly());
+          final requests = platform.cameraPermissionRequests;
+
+          expect(await d.requestCameraPermission(), CameraPermission.denied);
+          expect(
+            await d.startCameraNative(cameraId: 'front'),
+            NativeGraphStart.unavailable,
+          );
+          expect(platform.cameraPermissionRequests, requests);
+          expect(platform.startCameraCalls, 1);
+        },
+      );
+
+      test(
+        'P1 through the manager: a Camera preview after virtual-only opens nothing',
+        () async {
+          final handle = install();
+          final preview = await manager.startCameraPreview(cameraId: 'front');
+          expect(preview, isA<PreviewReady>());
+          await (preview as PreviewReady).preview.stop();
+          final calls = platform.startCameraCalls;
+          final requests = platform.cameraPermissionRequests;
+
+          handle.setOverride(const FacEndpointOverride.virtualOnly());
+
+          expect(
+            await manager.startCameraPreview(),
+            isNot(isA<PreviewReady>()),
+          );
+          expect(platform.startCameraCalls, calls);
+          expect(platform.cameraPermissionRequests, requests);
+        },
+      );
+
+      test(
+        'P2b: a live real preview does not open a video-only Session',
+        () async {
+          final handle = install();
+          final preview = await manager.startCameraPreview(cameraId: 'front');
+          expect(preview, isA<PreviewReady>());
+          final calls = platform.startCameraCalls;
+          final requests = platform.cameraPermissionRequests;
+
+          handle.setOverride(const FacEndpointOverride.virtualOnly());
+          final started = await manager.start(
+            direction: SessionDirection.none,
+            cameraSend: true,
+            purpose: 'meeting',
+          );
+
+          expect(started, isA<StartReady>());
+          expect(platform.startCameraCalls, calls);
+          expect(platform.cameraPermissionRequests, requests);
+          expect(platform.startScreenShareCalls, 0);
+          await (started as StartReady).session.stop();
+          await (preview as PreviewReady).preview.stop();
+        },
+      );
+
+      test(
+        'P3: with a real Session running, nothing new opens once virtual-only is on',
+        () async {
+          final handle = install();
+          final started =
+              (await manager.start(purpose: 'meeting')) as StartReady;
+          final s = started.session;
+          platform.systemAudioAvailable = true;
+          final requests = platform.cameraPermissionRequests;
+
+          handle.setOverride(const FacEndpointOverride.virtualOnly());
+
+          expect(
+            await manager.startCameraPreview(),
+            isNot(isA<PreviewReady>()),
+          );
+          expect(
+            await s.startScreenShare('display-0', includeSystemAudio: true),
+            isNot(isA<ScreenShareReady>()),
+          );
+          await s.setIncludeSystemAudio(true);
+          await s.setCameraEnabled(true);
+          await s.selectCamera('back');
+
+          expect(platform.startCameraCalls, 0);
+          expect(platform.cameraPermissionRequests, requests);
+          expect(platform.startScreenShareCalls, 0);
+          expect(platform.includeSystemAudio, isFalse);
+          expect(platform.cameraRunning, isFalse);
+          await s.stop();
+        },
+      );
+
+      test(
+        'P5: a real Session stopped under virtual-only leaves nothing open for the next',
+        () async {
+          final handle = install();
+          final started =
+              (await manager.start(purpose: 'meeting')) as StartReady;
+          handle.setOverride(const FacEndpointOverride.virtualOnly());
+          await started.session.stop();
+
+          final next = await manager.start(
+            direction: SessionDirection.none,
+            cameraSend: true,
+            purpose: 'meeting',
+          );
+
+          expect(next, isA<StartReady>());
+          expect(platform.startCameraCalls, 0);
+          expect(platform.cameraPermissionRequests, 0);
+          await (next as StartReady).session.stop();
+        },
+      );
+    },
+  );
+
+  test(
+    'a failed catalog re-read after the native start does not strand the graph',
+    () async {
+      final rereading = _RereadFails(platform);
+      final other = CommunicationsManager(platform: rereading);
+
+      final result = await other.start();
+
+      expect(result, isA<StartReady>());
+      expect(platform.startNativeCalls, 1);
+      expect(platform.nativeRunning, isTrue);
+      await (result as StartReady).session.stop();
+      expect(platform.nativeRunning, isFalse);
+    },
+  );
+}
+
+/// An adapter that observes capabilities after the start, and whose second
+/// catalog read fails.
+final class _RereadFails extends ForwardingPlatform {
+  _RereadFails(super.inner);
+
+  var _reads = 0;
+
+  @override
+  bool get observesCapabilitiesAfterStart => true;
+
+  @override
+  Future<List<Endpoint>> enumerateEndpoints() async {
+    if (++_reads > 1) {
+      throw StateError('the OS would not enumerate');
+    }
+    return inner.enumerateEndpoints();
+  }
 }
