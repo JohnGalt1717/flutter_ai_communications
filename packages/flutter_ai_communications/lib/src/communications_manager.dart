@@ -363,9 +363,12 @@ final class CommunicationsManager {
 
     var resolvedCameraId = cameraId;
     var cameraEnabledOut = cameraEnabled;
-    var videoSurface = platform.lastVideoSurface;
-    var nativeVideo = platform.lastNativeVideoFormat;
+    // A Session takes a surface only from a camera graph it starts here, never
+    // from one already running on the adapter (a Camera preview).
+    VideoSurface? videoSurface;
+    VideoFormat? nativeVideo;
     String? videoReason;
+    var cameraGraphStarted = false;
     if (cameraSend) {
       final cameraResult = await _startCamera(
         cameraId: cameraId,
@@ -380,6 +383,7 @@ final class CommunicationsManager {
       videoSurface = cameraResult.surface;
       nativeVideo = cameraResult.nativeFormat;
       videoReason = cameraResult.reason;
+      cameraGraphStarted = cameraResult.reason == null;
     }
 
     final ready = _attachSession(
@@ -405,6 +409,7 @@ final class CommunicationsManager {
       videoSurface: videoSurface,
       nativeVideoFormat: nativeVideo,
       videoUnavailableReason: videoReason,
+      cameraGraphStarted: cameraGraphStarted,
     );
     if (muted) {
       ready.session.mute();
@@ -519,6 +524,7 @@ final class CommunicationsManager {
     VideoSurface? videoSurface,
     VideoFormat? nativeVideoFormat,
     String? videoUnavailableReason,
+    bool cameraGraphStarted = false,
   }) {
     final session = Session._(
       platform: _platform,
@@ -547,6 +553,7 @@ final class CommunicationsManager {
       videoSurface: videoSurface,
       nativeVideoFormat: nativeVideoFormat,
       videoUnavailableReason: videoUnavailableReason,
+      cameraGraphStarted: cameraGraphStarted,
     );
     _session = session;
     _log(PipelineLog.sessionAttached, {

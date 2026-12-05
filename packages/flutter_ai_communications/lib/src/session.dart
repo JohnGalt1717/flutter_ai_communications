@@ -32,6 +32,7 @@ final class Session {
     this._videoSurface,
     this._nativeVideoFormat,
     this._videoUnavailableReason,
+    this._cameraGraphStarted = false,
   }) : _platform = platform,
        _catalog = List<Endpoint>.of(catalog),
        _desired = desired,
@@ -332,12 +333,12 @@ final class Session {
   bool get isVideoMuted => _videoMuted;
 
   /// Local send Video surface, if video is running.
-  VideoSurface? get videoSurface => _cameraEnabled
+  VideoSurface? get videoSurface => _cameraEnabled && _cameraGraphStarted
       ? (_platform.lastVideoSurface ?? _videoSurface)
       : _videoSurface;
 
   /// Negotiated Native Video Format, if video is running.
-  VideoFormat? get nativeVideoFormat => _cameraEnabled
+  VideoFormat? get nativeVideoFormat => _cameraEnabled && _cameraGraphStarted
       ? (_platform.lastNativeVideoFormat ?? _nativeVideoFormat)
       : _nativeVideoFormat;
 
@@ -419,6 +420,11 @@ final class Session {
   late bool _cameraPreferenceControlled;
   late bool _videoMuted;
   VideoSurface? _videoSurface;
+
+  /// Whether this Session started its own camera graph. A Session takes a
+  /// surface only from a graph it started, never from one that happens to be
+  /// running on the adapter (a Camera preview, another host's camera).
+  bool _cameraGraphStarted;
   VideoFormat? _nativeVideoFormat;
   String? _videoUnavailableReason;
   var _videoPathGeneration = 0;
@@ -544,7 +550,7 @@ final class Session {
       _videoSurface = null;
     }
     await _platform.setCameraEnabledNative(enabled);
-    if (enabled) {
+    if (enabled && _cameraGraphStarted) {
       _videoSurface = _platform.lastVideoSurface;
       if (turningOn && _videoSurface != null) {
         _videoPathGeneration++;
@@ -715,7 +721,7 @@ final class Session {
   }
 
   void _onVideoSurface(VideoSurface? surface) {
-    if (_stopped || !_cameraEnabled) {
+    if (_stopped || !_cameraEnabled || !_cameraGraphStarted) {
       return;
     }
     _videoSurface = surface;
@@ -779,6 +785,7 @@ final class Session {
       return;
     }
     _cameraId = id;
+    _cameraGraphStarted = true;
     _cameraEnabled = true;
     _videoMuted = false;
     _videoUnavailableReason = null;
@@ -1453,7 +1460,7 @@ final class Session {
       await _platform.selectCameraNative(nextId);
       _cameraId = nextId;
       _nativeVideoFormat = _platform.lastNativeVideoFormat;
-      final surface = _platform.lastVideoSurface;
+      final surface = _cameraGraphStarted ? _platform.lastVideoSurface : null;
       if (surface != null) {
         _videoSurface = surface;
       }

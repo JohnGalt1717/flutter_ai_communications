@@ -94,15 +94,12 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   /// A sticky "closed" for the Session now running: it started under
   /// virtual-only, or a camera or screen ask was refused for it. Only the
   /// closed side is ever stored. An audio start under virtual-only sets it, a
-  /// real audio start clears it, and `stopNative` (or the stop of a video-only
-  /// Session or a Camera preview, when no audio graph runs) ends it. Nothing
+  /// real audio start clears it, and `stopNative` ends it (every Session stop
+  /// calls it, a video-only one included). A Camera preview's stop does not. Nothing
   /// stores an open decision: opening is closed whenever the override is
   /// virtual-only now, so a Camera preview, a failed start or a Session that
   /// stopped cannot leave a real-device decision behind.
   var _latchedClosed = false;
-
-  /// Whether a native audio graph (real or virtual) is running for the Session.
-  var _audioRunning = false;
 
   /// Whether a call that could OPEN a device is closed: the override is
   /// virtual-only now, or the Session started closed. Calls that CLOSE a device
@@ -230,7 +227,6 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       );
       if (started == NativeGraphStart.started) {
         _latchedClosed = false;
-        _audioRunning = true;
       }
       return started;
     }
@@ -244,7 +240,6 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     }
     _virtual = true;
     _latchedClosed = _virtualOnly;
-    _audioRunning = true;
     _captureId = captureId;
     _renderId = renderId;
     _playbackFormat = playbackFormat;
@@ -259,7 +254,6 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   @override
   Future<void> stopNative() async {
     _latchedClosed = false;
-    _audioRunning = false;
     if (_virtual) {
       _virtual = false;
       return;
@@ -400,15 +394,40 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     );
   }
 
+  // Attaching a consumer to a camera or screen path is OPENING: it is how a
+  // Transport plugin starts sending the path. Detaching stays forwarded. While
+  // closed no surface is published either, so nothing running on the adapter (a
+  // Camera preview that started real) can reach a Session.
   @override
-  Future<void> stopCameraNative() async {
-    await inner.stopCameraNative();
-    // A video-only Session or a Camera preview has no audio stop to end its
-    // latch; with audio running, stopNative ends it.
-    if (!_audioRunning) {
-      _latchedClosed = false;
+  Future<void> attachProductionVideoPathNative({required String token}) async {
+    if (!_closed) {
+      await inner.attachProductionVideoPathNative(token: token);
     }
   }
+
+  @override
+  Future<void> attachScreenProductionVideoPathNative({
+    required String token,
+  }) async {
+    if (!_closed) {
+      await inner.attachScreenProductionVideoPathNative(token: token);
+    }
+  }
+
+  @override
+  VideoSurface? get lastVideoSurface => _closed ? null : inner.lastVideoSurface;
+
+  @override
+  VideoSurface? get lastScreenSurface =>
+      _closed ? null : inner.lastScreenSurface;
+
+  @override
+  Stream<VideoSurface?> get videoSurfaces =>
+      inner.videoSurfaces.where((_) => !_closed);
+
+  @override
+  Stream<VideoSurface?> get screenSurfaces =>
+      inner.screenSurfaces.where((_) => !_closed);
 
   @override
   Future<List<ScreenSource>> enumerateScreenSources() async =>

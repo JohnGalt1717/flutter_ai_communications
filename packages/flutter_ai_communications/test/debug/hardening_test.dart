@@ -843,6 +843,191 @@ void main() {
     },
   );
 
+  group('a Session takes a surface only from a camera graph it started', () {
+    test(
+      'without the harness: a running preview is not sent by a Session without camera send',
+      () async {
+        final preview = await manager.startCameraPreview(cameraId: 'front');
+        expect(preview, isA<PreviewReady>());
+        final started =
+            (await manager.start(
+                  direction: SessionDirection.none,
+                  purpose: 'meeting',
+                ))
+                as StartReady;
+        final sink = _RecordingSink();
+
+        started.session.attachVideoSink(sink);
+
+        expect(started.session.videoSurface, isNull);
+        expect(sink.snapshots.single.cameraOff, isTrue);
+        expect(sink.snapshots.single.surface, isNull);
+        await started.session.stop();
+        await (preview as PreviewReady).preview.stop();
+      },
+    );
+
+    test(
+      'without the harness: enabling the camera does not adopt the preview',
+      () async {
+        final preview = await manager.startCameraPreview(cameraId: 'front');
+        expect(preview, isA<PreviewReady>());
+        platform.cameraPermission = CameraPermission.denied;
+        final started =
+            (await manager.start(
+                  direction: SessionDirection.none,
+                  cameraSend: true,
+                  purpose: 'meeting',
+                ))
+                as StartReady;
+        final s = started.session;
+        expect(s.videoUnavailableReason, 'denied');
+        final sink = _RecordingSink();
+        s.attachVideoSink(sink);
+
+        await s.setCameraEnabled(true);
+
+        expect(s.isSendingVideo, isFalse);
+        expect(s.videoSurface, isNull);
+        expect(sink.snapshots.last.surface, isNull);
+        expect(sink.snapshots.last.cameraOff, isTrue);
+        await s.stop();
+        await (preview as PreviewReady).preview.stop();
+      },
+    );
+
+    test(
+      'with the harness: route a, virtual-only never sends a real preview',
+      () async {
+        final handle = install();
+        final preview = await manager.startCameraPreview(cameraId: 'front');
+        expect(preview, isA<PreviewReady>());
+        handle.setOverride(const FacEndpointOverride.virtualOnly());
+        final started =
+            (await manager.start(
+                  direction: SessionDirection.none,
+                  purpose: 'meeting',
+                ))
+                as StartReady;
+        final sink = _RecordingSink();
+
+        started.session.attachVideoSink(sink);
+
+        expect(sink.snapshots.single.cameraOff, isTrue);
+        expect(sink.snapshots.single.surface, isNull);
+        expect(
+          platform.attachedProductionVideoPathTokens,
+          isEmpty,
+          reason: 'the attach never reached the real adapter',
+        );
+        await started.session.stop();
+        await (preview as PreviewReady).preview.stop();
+      },
+    );
+
+    test(
+      'with the harness: route b, camera on under virtual-only sends nothing',
+      () async {
+        final handle = install();
+        final preview = await manager.startCameraPreview(cameraId: 'front');
+        expect(preview, isA<PreviewReady>());
+        handle.setOverride(const FacEndpointOverride.virtualOnly());
+        final started =
+            (await manager.start(
+                  direction: SessionDirection.none,
+                  cameraSend: true,
+                  cameraEnabled: false,
+                  purpose: 'meeting',
+                ))
+                as StartReady;
+        final s = started.session;
+        final sink = _RecordingSink();
+        s.attachVideoSink(sink);
+
+        await s.setCameraEnabled(true);
+
+        expect(s.isSendingVideo, isFalse);
+        expect(s.videoSurface, isNull);
+        expect(sink.snapshots.every((snap) => snap.surface == null), isTrue);
+        expect(platform.attachedProductionVideoPathTokens, isEmpty);
+        await s.stop();
+        await (preview as PreviewReady).preview.stop();
+      },
+    );
+
+    test(
+      'while closed no surface is published and no attach reaches the adapter',
+      () async {
+        final preview = await manager.startCameraPreview(cameraId: 'front');
+        expect(preview, isA<PreviewReady>());
+        final d = DebugEndpointPlatform(
+          platform,
+          source: InjectedCaptureSource(),
+          tap: PlaybackTap(),
+        );
+        expect(d.lastVideoSurface, isNotNull);
+
+        d.setOverride(const FacEndpointOverride.virtualOnly());
+
+        expect(d.lastVideoSurface, isNull);
+        expect(d.lastScreenSurface, isNull);
+        await d.attachProductionVideoPathNative(token: 't');
+        await d.attachScreenProductionVideoPathNative(token: 't');
+        expect(platform.attachedProductionVideoPathTokens, isEmpty);
+        await (preview as PreviewReady).preview.stop();
+      },
+    );
+
+    test(
+      'a real graph can still be detached after virtual-only is on',
+      () async {
+        final d = DebugEndpointPlatform(
+          platform,
+          source: InjectedCaptureSource(),
+          tap: PlaybackTap(),
+        );
+        await d.attachProductionVideoPathNative(token: 'real');
+        expect(platform.attachedProductionVideoPathTokens, ['real']);
+
+        d.setOverride(const FacEndpointOverride.virtualOnly());
+        await d.detachProductionVideoPathNative(token: 'real');
+
+        expect(platform.detachedProductionVideoPathTokens, ['real']);
+      },
+    );
+  });
+
+  group('the closed latch belongs to the Session, not to a preview', () {
+    test(
+      'an older preview stopping does not reopen a video-only Session that started closed',
+      () async {
+        final handle = install();
+        final preview = await manager.startCameraPreview(cameraId: 'front');
+        expect(preview, isA<PreviewReady>());
+        handle.setOverride(const FacEndpointOverride.virtualOnly());
+        final started =
+            (await manager.start(
+                  direction: SessionDirection.none,
+                  cameraSend: true,
+                  cameraEnabled: false,
+                  purpose: 'meeting',
+                ))
+                as StartReady;
+        final s = started.session;
+        final calls = platform.startCameraCalls;
+
+        handle.setOverride(null);
+        await (preview as PreviewReady).preview.stop();
+        await s.setCameraEnabled(true);
+        await s.selectCamera('back');
+
+        expect(platform.cameraRunning, isFalse);
+        expect(platform.startCameraCalls, calls);
+        await s.stop();
+      },
+    );
+  });
+
   test(
     'a failed catalog re-read after the native start does not strand the graph',
     () async {
@@ -877,4 +1062,11 @@ final class _RereadFails extends ForwardingPlatform {
     }
     return inner.enumerateEndpoints();
   }
+}
+
+final class _RecordingSink implements VideoSink {
+  final snapshots = <VideoPathSnapshot>[];
+
+  @override
+  void onVideoPath(VideoPathSnapshot snapshot) => snapshots.add(snapshot);
 }
