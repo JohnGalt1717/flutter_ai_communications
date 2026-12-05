@@ -42,7 +42,7 @@ packages/flutter_ai_communications_web/
 packages/flutter_ai_communications_macos/
 packages/flutter_ai_communications_windows/
 packages/flutter_ai_communications_linux/
-packages/flutter_ai_communications_webrtc/             # Transport plugin: owns the Media plane (Peer links); host carries Signals (ADR-0036)
+packages/flutter_ai_communications_webrtc/             # Transport plugin: today Send tracks for a host PeerConnection (ADR-0018); target owns the Media plane, host carries Signals (ADR-0036)
 packages/flutter_ai_communications_test_support/       # unpublished: endpointCatalog contract suite, used from dev_dependencies
 example/                                               # AI-voice agent harness (flutter-skill + agent_lens)
 ```
@@ -77,7 +77,7 @@ Load the skill before the work it covers:
 
 - One live Session per Communications manager, plus at most one Camera preview. `start()` returns a `StartResult`; expected failures are values, not thrown exceptions. Missing camera or failed screen send does not fail the Session.
 - Permission blocks until the OS answers. Microphone (and camera when camera send is on) is requested inside `start()`. Screen recording is requested inside `beginScreenPick` or `startScreenShare`, never Session `start()`.
-- One capture stream: Transport, visualizer, and VOD see the same bytes. Mute emits silence frames. System audio on screen send is not that stream.
+- One capture stream: Transport, visualizer, VOD, and the AI tap see the same frames, each at its edge Format with at most one Conversion path (ADR-0003 as amended by ADR-0036). The Windows Device-audio Peer link is the stated, time-limited exception. Mute emits silence frames. System audio on screen send is not that stream.
 - Native reset must not replace the Session or its broadcast streams (ADR-0004).
 - Isolation is an event. No user-facing strings in the library (ADR-0005).
 - No `record`, `flutter_recorder`, or `flutter_soloud`. No ISpect dependency; log with `package:logging`.

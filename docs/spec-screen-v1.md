@@ -57,8 +57,9 @@ packages.
    OS picker is the UI.
 8. As a Transport plugin, I want a second local video path (and optional
    system audio) from the Session, without mixing it into mic capture. The
-   WebRTC sink yields a screen Send track beside the camera Send track so
-   the host addTracks them separately. Server ingest taps those same edges.
+   WebRTC sink yields a screen Send track beside the camera Send track,
+   sent separately (today the host addTracks them; under ADR-0036 the
+   library's Peer link sends them). Server ingest taps those same edges.
 9. As a developer, I want the example in-session picker to be the
    Orchestration path on iOS, Android, web, macOS, Windows, and Linux.
 
