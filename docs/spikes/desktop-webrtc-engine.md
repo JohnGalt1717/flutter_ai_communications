@@ -144,7 +144,7 @@ What this costs:
 
 | # | Risk | Level | Mitigation |
 | --- | --- | --- | --- |
-| E1 | **The library's CI must build Chromium-toolchain WebRTC.** A checkout is roughly 10–20 GB, and each target takes 1–2 h | Medium-high (first build) | Build only on a milestone bump, cache the archive as a release asset, and use a large runner or a James-provided head. Until then, A6b develops against the crow-misia archive (O4) for Linux. If the build cannot be made to work, fall back to O3 |
+| E1 | **The library's CI must build Chromium-toolchain WebRTC.** A checkout is roughly 10–20 GB, and each target takes 1–2 h | Medium-high (first build) | Build only on a milestone bump, cache the archive as a release asset, and build on James's own hosts (no cloud or paid large runner; decided 2026-12-05). Until then, A6b develops against the crow-misia archive (O4) for Linux. If the build cannot be made to work, fall back to O3 |
 | E2 | libc++ ABI: the Linux archive uses `std::__Cr` | Medium | The hook compiles the shim with clang against the checkout's libc++ headers (proven). Windows uses `use_custom_libcxx=false` |
 | E3 | Desktop video codecs are software only in a stock build, so 1080p screen share costs CPU | Medium | The Screen motion defaults (5 fps) and the 1080p cap already bound it. Measure in B5 |
 | E4 | flutter_webrtc stays a dependency for the Apple and Android binaries, so its own Windows and Linux plugin still ships its `libwebrtc` beside the library's | Low (size) | VERIFY its size and whether it loads at plugin registration. Option for James: depend on the webrtc-sdk Maven and SwiftPM binaries directly and drop flutter_webrtc |

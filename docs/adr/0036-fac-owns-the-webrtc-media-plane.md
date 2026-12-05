@@ -1,6 +1,6 @@
 # The library owns the WebRTC media plane; the host owns signaling
 
-Status: accepted (James, 2026-12-05), with the open items listed at the end.
+Status: accepted (James, 2026-12-05). Every item that was open is resolved (see *Decisions recorded*).
 - Supersedes ADR-0018.
 - Amends ADR-0003, ADR-0008, ADR-0028 and ADR-0030.
 - Retires ADR-0032 once library video reaches the wire.
@@ -27,7 +27,7 @@ Video went the same way (ADR-0032). Every meeting had two capture owners and two
 
 The WebRTC Transport plugin now owns the Media plane. It builds the PeerConnection factory natively, with its own audio device:
 - **iOS, macOS and Android:** from the webrtc-sdk binaries flutter_webrtc already ships, through each SDK's public API.
-- **Windows and Linux:** from unmodified Google libwebrtc, which the library's CI builds (see *Windows and Linux engine*).
+- **Windows and Linux:** from unmodified Google libwebrtc, which the library builds on its own hosts (see *Windows and Linux engine*).
 
 Nothing needs a fork, a libwebrtc patch or a flutter_webrtc Dart API.
 
@@ -47,7 +47,7 @@ The Session still has no PeerConnection or MediaStream types. The Peer link live
 - **24 kHz is the AI default.** The capture Format stays PCM16 mono 24 kHz by default (`AudioTranscoder.defaultEdge`), so the AI backend keeps subscribing to `session.capture` unchanged.
 - **The meeting runs at the device rate.** A Session started with the Media plane captures at the rate the device runs at start, typically 48 kHz. That rate is the Meeting Format.
   - The library does not resample it for the wire. The Opus encoder negotiates its own rate.
-  - The AI tap is one on-device resample from the Meeting Format. A mid-Session native rate change is the exception (see Consequences).
+  - The AI tap is one on-device conversion from the native capture rate, in one stage. It has no exception: a mid-Session native rate change does not add a second converter (see Consequences).
 - **The spike's 48 kHz contract is replaced.** The spike proposed one 48 kHz mono contract for everything. A Session without the Media plane (lobby, AI-only) captures as it does today.
 - **Music mode fits without a redesign.**
   - Every frame that crosses the native boundary carries its rate, channel count, sample format, sequence number and flags (silence, underrun), in fixed 10 ms frames.
@@ -64,8 +64,8 @@ The Session still has no PeerConnection or MediaStream types. The Peer link live
   | Web | An AudioWorklet |
 
   On underrun the drain sends a counted silence frame and never stalls, so remote VAD never sees a gap (the Mute rule).
-- **Where the native code lives.** The rings and the resampler are C in a workspace-only, non-web package built with Native Assets.
-- **Moving the processing native.** A later PR moves Mute, the floor, the gate and Duck into the same C core. That removes the Dart round trip, about 20–40 ms, and is required before Music mode.
+- **Where the native code lives.** The rings and the resampler are C in a workspace-only, non-web package (`flutter_ai_communications_media_core`, `publish_to: none`) built with Native Assets.
+- **Moving the processing native.** The native-rate resampler is in the C core from phase A (A2). A later PR (C2) moves Mute, the floor, the gate and Duck into the same core. That removes the Dart round trip, about 20–40 ms, and is required before Music mode.
 - **WebRTC's own audio processing is off on every path that sends the Capture stream,** because the Capture stream is already processed. Otherwise AEC3 would run a second time on audio the platform already cancelled.
   - On the Windows and Linux engine, the audio processing module is null.
   - The one exception is the Device-audio Peer link (Windows staging), where AEC3 is the only echo canceller.
@@ -94,7 +94,7 @@ The Session still has no PeerConnection or MediaStream types. The Peer link live
 flutter_webrtc's desktop binary is the `webrtc-sdk/libwebrtc` C++ wrapper. It always creates libwebrtc's platform audio device module and has no API to keep that module off the devices. Making it stop would need a libwebrtc change, and James ruled that out (2026-12-05).
 
 So the plugin brings its own stack on Windows and Linux:
-- **The binary.** Unmodified Google libwebrtc, at the same milestone as the mobile binaries (m150). The library's CI builds it with `gn` arguments only and publishes it as a pinned release asset.
+- **The binary.** Unmodified Google libwebrtc, at the same milestone as the mobile binaries (m150). The library builds it with `gn` arguments only, by a script run on James's own hosts (the Ubuntu dev host for Linux, JamieAIWindows for Windows), and attaches the artifacts to a FAC release as pinned assets. There is no cloud or paid large runner.
 - **The shim.** A small C++ shim with a C ABI (`fac_rtc_*`), compiled and linked by a Native Assets hook in `flutter_ai_communications_webrtc`. Only the `fac_rtc_*` symbols are exported.
 - **The library audio device module** is the factory's only audio device. It is libwebrtc's public `webrtc::AudioDeviceModule` interface, implemented over the A2 rings:
   - it records from the send ring;
@@ -103,7 +103,8 @@ So the plugin brings its own stack on Windows and Linux:
 
   This is the same pattern as `RTCAudioDevice` on Apple and the recordingless module on Android.
 - **Interop.** The full libwebrtc stack is unchanged: ICE, DTLS-SRTP, Opus with DTX and FEC, NetEq, GoogCC, and the video codecs. Interop is therefore what Chrome and flutter_webrtc peers already have.
-- **The fallback** is LiveKit's `libwebrtc` Rust crate. It has the same design, prebuilt binaries, a Rust toolchain and LiveKit's patch set.
+- **The fallback** is LiveKit's `libwebrtc` Rust crate, used if building on those hosts proves infeasible. It has the same design, prebuilt binaries, a Rust toolchain and LiveKit's patch set.
+- **Video codecs.** VP8 and VP9 only. There is no H.264 on Windows and Linux. This is revisited only if interop demands it.
 
 Only a real libwebrtc bug may be fixed upstream, and only with James's explicit approval.
 
@@ -147,8 +148,8 @@ Every debug source follows ADR-0035 (#168, Fulcrum's MUST 21). The rule:
 
 ## Packaging
 
-- Packages are workspace-only: a new package is a pub workspace member with `resolution: workspace` and `publish_to: none`.
-- flutter_webrtc stays a dependency only for its Apple and Android WebRTC binaries, pinned in lockstep with its webrtc-sdk build. The Windows and Linux libwebrtc is the library's own build, pinned by sha256.
+- Packages are workspace-only: a new package is a pub workspace member with `resolution: workspace` and `publish_to: none`. `_media_core` is one, and the webrtc package stays off pub.dev.
+- flutter_webrtc stays a dependency only for its Apple and Android WebRTC binaries, pinned in lockstep with its webrtc-sdk build, for now. The Windows and Linux libwebrtc is the library's own build, pinned by sha256.
 - A host must not run flutter_webrtc media beside the Media plane: field trials and the Apple audio session are process-global.
 
 ## Considered options
@@ -177,12 +178,12 @@ Every debug source follows ADR-0035 (#168, Fulcrum's MUST 21). The rule:
   - The Device-audio Peer link is a stated, time-limited exception.
   - The AGENTS.md non-negotiable says the same.
 - **ADR-0008 is amended.** A Media plane Session's capture edge has two declared Formats: the capture Format for the AI tap, and the Meeting Format for Peer links.
-- **ADR-0008 has one known exception.**
+- **ADR-0008 has no exception for the AI tap.**
   - If the native rate changes mid-Session (for example a route to a 16 kHz hands-free device), the adapter converts to the Meeting Format, so a Peer link never sees a rate change (ADR-0004).
-  - Until the C core processes at the native rate, the AI tap then has two conversions in series on that route.
+  - The native-rate resampler is in phase A (A2), so the AI tap and each Peer link convert from the native frames. The AI tap keeps one converter on that route.
 - **No WebRTC device beside the Session's.** On Linux, and on Windows after its echo cancellation lands, libwebrtc opens no microphone or speaker. During Windows staging it opens exactly the Session's resolved Pair.
-- **The library builds desktop libwebrtc.**
-  - A milestone bump means a CI build and new pins, about 0.25–0.5 engineer-weeks each.
+- **The library builds desktop libwebrtc, on James's own hosts.**
+  - A milestone bump means a script run on those hosts and new pins, about 0.25–0.5 engineer-weeks each.
   - The Windows and Linux binary and the mobile binaries move to a new milestone together.
 - **Web capture comes first.** It must move to an AudioWorklet before it can feed a Peer link or a gap-free AI tap.
 - **Docs that said the host owns the PeerConnection now point here:**
@@ -194,14 +195,16 @@ Every debug source follows ADR-0035 (#168, Fulcrum's MUST 21). The rule:
   The shipped API stays until the PRs in the plan land.
 - **`CONTEXT.md` adds these terms:** Media plane, Peer link, Signal, Capture connector, Meeting Format, AI tap, Music mode, AI voice, Far-end audio, Duck, Device-audio Peer link, Library audio device module, Screen audio track, Injected camera source, Injected screen source, Synthetic endpoint event, Playback tap.
 
-## Open
+## Decisions recorded
 
-These are decided in the plan's section 8, not here:
-- F5: the AI tap's two conversions after a mid-Session rate change.
-- F7: macOS mismatched Pair is half-duplex in meetings.
-- F13: `publish_to: none` for every new package.
-- F14: every remote counts as human for Duck.
-- F16: desktop H.264.
-- F17: dropping flutter_webrtc for direct webrtc-sdk binaries.
-- The AGENTS.md wording of the one-capture-stream rule.
-- The Windows head, and C1's echo canceller.
+James decided these on 2026-12-05. They are in the plan's section 8, and nothing is still open:
+- **Build.** No cloud or paid large runner. Unmodified libwebrtc is built on James's own hosts by a script, and the artifacts go on a FAC release. If that is infeasible, the fallback is the LiveKit Rust crate. The plan's A6a does not start until the orchestrator says go.
+- **No upstream libwebrtc change** unless it fixes a genuine libwebrtc bug, and then only with explicit approval.
+- **F5.** The native-rate resampler moves from C2 into phase A (A2), so the AI tap never has two converters. The exception is removed.
+- **F7.** A macOS mismatched Pair being half-duplex in meetings (ADR-0033) is acceptable for now. C4 stays a follow-on.
+- **F13.** `publish_to: none` for every new package. The webrtc package stays off pub.dev.
+- **F14.** Every remote counts as human for Duck. TruCom marks AI participants.
+- **F16.** VP8 and VP9 only on Windows and Linux. No H.264 unless interop demands it.
+- **F17.** flutter_webrtc stays for the Apple and Android binaries for now.
+- **AGENTS.md.** The reworded one-capture-stream non-negotiable is accepted.
+- **Windows.** The head is JamieAIWindows. C1 comes after the audio phase and uses AEC3 from the shipped binary.

@@ -157,7 +157,7 @@ The selection of a verified Native Format from Endpoint capabilities, preferring
 _Avoid_: format fallback, retry rate
 
 **Conversion path**:
-How a Session edge Format is related to the Native Format: identity, a single Dart converter, or a verified platform converter. Never two converters on the same edge. One known exception: after a mid-Session native rate change on a Media plane Session, the adapter's conversion to the Meeting Format and the AI tap's converter run in series until the native DSP core (ADR-0036; plan F5).
+How a Session edge Format is related to the Native Format: identity, a single Dart converter, or a verified platform converter. Never two converters on the same edge. There is no exception: on a Media plane Session the AI tap and each Peer link convert from the native frames, so a mid-Session native rate change does not put two conversions in series (ADR-0036; plan F5).
 _Avoid_: transcoder chain, resample mode
 
 **Session status**:
@@ -315,7 +315,7 @@ The Format a Peer link's audio send takes from the Capture connector: the rate t
 _Avoid_: wire rate, Opus rate, 48 kHz contract
 
 **AI tap**:
-The Capture stream as a realtime AI backend subscribes to it: the Session's capture Format, PCM16 mono 24 kHz by default, made by one on-device resample from the Meeting Format (two in series only after a mid-Session native rate change, until the native DSP core; plan F5). The same frames a Peer link sends, not a second tap and not processed differently.
+The Capture stream as a realtime AI backend subscribes to it: the Session's capture Format, PCM16 mono 24 kHz by default, made by one on-device conversion from the native capture rate (never two in series, even after a mid-Session native rate change; plan F5). The same frames a Peer link sends, not a second tap and not processed differently.
 _Avoid_: AI stream, AI mic, second tap, pretty tap
 
 **Music mode**:
