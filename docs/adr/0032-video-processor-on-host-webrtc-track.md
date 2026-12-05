@@ -1,5 +1,7 @@
 # A Video processor can run on the host's flutter_webrtc camera track
 
+To be retired by ADR-0036: once the library's Production video path is on every Peer link (plan PR B7), the host has no flutter_webrtc camera track to process and this bridge is removed. It stays valid until then.
+
 Issue #113. ADR-0018 has the host addTrack a Send track on its own PeerConnection, but a Send track is a descriptor, not a flutter_webrtc `MediaStreamTrack`. Hosts therefore open their own camera with `getUserMedia`, and the remote peer never sees FAC's blur or replace.
 
 The Transport plugin now runs the library's own Video processor on the host's flutter_webrtc local camera track, in place: `processWebrtcVideoTrack(trackId, processor)`. flutter_webrtc 1.6.x exposes a per-track processing hook on Android (`LocalVideoTrack.addProcessor`) and on iOS and macOS (`LocalVideoTrack addProcessing:`). The plugin's native code looks the track up in flutter_webrtc's track registry and hangs FAC's processor (`AndroidVideoProcessor`, `PersonBackgroundProcessor`) on that hook. Same track and sender, so blur toggles mid-call with no replaceTrack or renegotiation. The host keeps its camera, its device picks, and its PeerConnection. The host still does not inject a processor object; it passes the `VideoProcessor` value.

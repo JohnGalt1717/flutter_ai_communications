@@ -6,4 +6,4 @@ Stills (`captureStill` / `captureScreenStill`) are one native JPEG/PNG grab of t
 
 ## Considered Options
 
-Client MP4, client re-encode, compositing camera and screen, continuous JPEG on the bus, and PeerConnection inside FAC are out of this library.
+Client MP4, client re-encode, compositing camera and screen, continuous JPEG on the bus, and PeerConnection inside FAC are out of this library. Amended by ADR-0036: the WebRTC Transport plugin now owns the PeerConnection (a Peer link) and sends the camera and screen Send tracks on it; the rest of this list stands, and the server mux still forks the same three tracks.

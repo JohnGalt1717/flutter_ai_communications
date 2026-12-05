@@ -1,3 +1,5 @@
 # Transport plugins own RTP; the host owns signaling and layout
 
+Superseded by ADR-0036. A host-constructed PeerConnection forced hosts to capture the microphone a second time outside the Capture stream; the WebRTC Transport plugin now owns the Media plane and the host carries its Signals. The shipped API below stays until the ADR-0036 PRs land.
+
 ADR-0015 kept PeerConnection out of the library and treated video as outbound sinks only. Zoom/Teams-class inbound display needs a wire without turning Session into a meeting client. Companion Transport plugins (WebRTC now, WebTransport later) bind Session edges to RTP. They pull local audio and video from the Session, push inbound audio into Session playback so AEC sees far-end audio, and yield one Video surface per inbound stream. The host constructs the PeerConnection, calls addTrack with Send tracks the plugin yields, and owns signaling, roster, chat, and tile layout. Session and the plugin package have no PeerConnection types. Host-pumped PCM Transport remains valid for audio-only paths that are not a plugin.
