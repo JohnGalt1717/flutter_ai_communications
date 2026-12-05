@@ -44,6 +44,9 @@ final class FacDebugOptions {
   /// Ceiling no option can raise: queued injected audio.
   static const hardMaxQueued = Duration(seconds: 120);
 
+  /// Ceiling no option can raise: calls per second.
+  static const hardMaxCallsPerSecond = 100;
+
   /// Ceiling no option can raise: decoded inline bytes.
   static const hardMaxInlineBytes = 1024 * 1024;
 
@@ -103,8 +106,8 @@ final class FacDebugOptions {
   /// [hardMaxPlaybackBytes].
   final int maxPlaybackBytes;
 
-  /// Most calls per second across every `ext.fac.*` extension. Excess calls are
-  /// refused with `rateLimited`.
+  /// Most calls per second across every `ext.fac.*` extension, held to 1 up to
+  /// [hardMaxCallsPerSecond]. Excess calls are refused with `rateLimited`.
   final int maxCallsPerSecond;
 
   /// [frameDuration] inside [minFrameDuration] and [maxFrameDuration].
@@ -120,4 +123,8 @@ final class FacDebugOptions {
       : maxQueued > hardMaxQueued
       ? hardMaxQueued
       : maxQueued;
+
+  /// [maxCallsPerSecond] inside 1 and [hardMaxCallsPerSecond].
+  int get effectiveMaxCallsPerSecond =>
+      maxCallsPerSecond.clamp(1, hardMaxCallsPerSecond);
 }

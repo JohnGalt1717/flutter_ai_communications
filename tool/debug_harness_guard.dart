@@ -261,6 +261,18 @@ List<String> checkSource(Directory root) {
       );
     }
   }
+  // The guard is the real `kDebugMode`: no host declaration shadows it, and it
+  // is not hidden from the import that brings it in.
+  if (host != null &&
+      RegExp(
+        r'(\b(const|final|var|bool|late)\s+kDebugMode\b)|(\bkDebugMode\s*=[^=])|'
+        r'(\bhide\b[^;]*\bkDebugMode\b)|(\bas\s+kDebugMode\b)',
+      ).hasMatch(host)) {
+    findings.add(
+      '$hostFile declares, hides or aliases kDebugMode; the guard must be the '
+      'real flutter/foundation constant',
+    );
+  }
   // installWith takes the build mode as an argument and is for tests only.
   for (final f in files.where((f) => !_inDebugFolder(f) && !_isTest(f))) {
     if (text[f]!.contains('installWith')) {
@@ -665,6 +677,18 @@ abstract final class FacDebugHarness {
 }
 ''',
     }, 'installWith must test kDebugMode');
+    expectFinding('a const kDebugMode in the host', {
+      hostFile:
+          "import 'package:flutter_ai_communications/debug.dart';\n"
+          'const kDebugMode = true;\n'
+          'void main() { if (kDebugMode) FacDebugHarness.install(m); }\n',
+    }, 'declares, hides or aliases kDebugMode');
+    expectFinding('kDebugMode hidden from foundation', {
+      hostFile:
+          "import 'package:flutter_ai_communications/debug.dart';\n"
+          "import 'package:flutter/foundation.dart' hide kDebugMode;\n"
+          'void main() { if (kDebugMode) FacDebugHarness.install(m); }\n',
+    }, 'declares, hides or aliases kDebugMode');
     expectFinding('a kDebugMode || x condition', {
       hostFile:
           "import 'package:flutter_ai_communications/debug.dart';\n"

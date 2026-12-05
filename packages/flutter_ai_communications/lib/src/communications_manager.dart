@@ -17,6 +17,7 @@ final class CommunicationsManager {
   final FlutterAiCommunicationsPlatform _basePlatform;
   late FlutterAiCommunicationsPlatform _platform = _basePlatform;
   var _startsInFlight = 0;
+  String? _startingPurpose;
   final CoverageSource _coverageSource;
   final Logger _logger;
   static const _resolver = PreferenceResolver();
@@ -132,7 +133,15 @@ final class CommunicationsManager {
     bool cameraEnabled = true,
     bool muted = false,
   }) async {
+    // One live Session per manager: a start that begins while another is still
+    // before its Session is attached gets the same answer a live Session
+    // gets, not a second Session.
+    if (_startsInFlight > 0) {
+      _log(PipelineLog.startAlreadyActive, {'purpose': _startingPurpose});
+      return StartAlreadyActive(purpose: _startingPurpose);
+    }
     _startsInFlight++;
+    _startingPurpose = purpose ?? settings?.purpose;
     try {
       return await _start(
         captureFormat: captureFormat,

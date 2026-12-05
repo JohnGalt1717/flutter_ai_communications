@@ -308,4 +308,271 @@ void main() {
       expect(source.maxQueued, const Duration(seconds: 1));
     });
   });
+
+  group('virtual-only: every member that could open a device does nothing', () {
+    DebugEndpointPlatform decorator({FacEndpointOverride? override}) =>
+        DebugEndpointPlatform(
+          platform,
+          source: InjectedCaptureSource(),
+          tap: PlaybackTap(),
+          initialOverride: override,
+        );
+
+    Future<void> touchEverything(DebugEndpointPlatform d) async {
+      await d.setCameraEnabledNative(true);
+      await d.selectCameraNative('back');
+      await d.setMuteVideoNative(true);
+      await d.pollCameraNative();
+      await d.setScreenMotionNative(true);
+      await d.setScreenCursorNative(false);
+      await d.indicateScreenSourceNative('display-0');
+      await d.openIsolationSettings();
+      await d.flushPlayback();
+      await d.selectEndpoints(captureId: 'speaker-in', renderId: 'speaker-out');
+    }
+
+    test(
+      'the control: without virtual-only each call reaches the adapter',
+      () async {
+        final d = decorator();
+
+        await touchEverything(d);
+
+        expect(platform.cameraEnabled, isTrue);
+        expect(platform.selectedCameraId, 'back');
+        expect(platform.muteVideo, isTrue);
+        expect(platform.screenMotion, isTrue);
+        expect(platform.indicatedScreenSourceId, 'display-0');
+        expect(platform.openIsolationSettingsCalls, 1);
+        expect(platform.flushPlaybackCalls, 1);
+        expect(await d.setIncludeSystemAudioNative(true), isNotNull);
+      },
+    );
+
+    test('with virtual-only none of them does', () async {
+      final d = decorator(override: const FacEndpointOverride.virtualOnly());
+      final cameraBefore = platform.selectedCameraId;
+      final enabledBefore = platform.cameraEnabled;
+
+      await touchEverything(d);
+
+      expect(platform.cameraEnabled, enabledBefore);
+      expect(platform.cameraRunning, isFalse);
+      expect(platform.selectedCameraId, cameraBefore);
+      expect(platform.muteVideo, isFalse);
+      expect(platform.screenMotion, isFalse);
+      expect(platform.indicatedScreenSourceId, isNull);
+      expect(platform.openIsolationSettingsCalls, 0);
+      expect(platform.flushPlaybackCalls, 0);
+      expect(platform.selectEndpointsCalls, 0);
+      expect(await d.setIncludeSystemAudioNative(true), isFalse);
+      expect(platform.includeSystemAudio, isFalse);
+      expect(await d.captureStillNative(), isNull);
+      expect(await d.captureScreenStillNative(), isNull);
+      expect(platform.captureStillCalls, 0);
+      expect(platform.captureScreenStillCalls, 0);
+      expect(d.screenPreviewNative('display-0'), isNull);
+      expect(
+        await d.setVideoProcessorNative(const NoneVideoProcessor()),
+        NativeProcessorResult.unavailable,
+      );
+      expect(await d.nativeCapture.isEmpty, isTrue);
+      expect(
+        await d.resetNative(captureId: 'speaker-in'),
+        NativeGraphStart.unavailable,
+      );
+      expect(platform.resetNativeCalls, 0);
+    });
+
+    test(
+      'playback and flush reach a real render only without virtual-only',
+      () async {
+        final d = decorator();
+        expect(
+          await d.startNative(renderId: 'speaker-out'),
+          NativeGraphStart.started,
+        );
+        await d.play(tonePcm(milliseconds: 20));
+        expect(platform.played, hasLength(1));
+
+        d.setOverride(const FacEndpointOverride.virtualOnly());
+        await d.play(tonePcm(milliseconds: 20));
+        await d.flushPlayback();
+
+        expect(platform.played, hasLength(1));
+        expect(platform.flushPlaybackCalls, 0);
+      },
+    );
+
+    test('the in-call camera toggle and pick cannot open a camera', () async {
+      install(
+        options: const FacDebugOptions(
+          override: FacEndpointOverride.virtualOnly(),
+        ),
+      );
+
+      final withSend =
+          (await manager.start(
+                cameraSend: true,
+                cameraEnabled: false,
+                purpose: 'meeting',
+              ))
+              as StartReady;
+      await withSend.session.setCameraEnabled(true);
+      await withSend.session.selectCamera('back');
+      expect(platform.cameraRunning, isFalse);
+      expect(platform.selectedCameraId, isNot('back'));
+      expect(platform.permissionRequests, 0);
+      await withSend.session.stop();
+
+      final without = (await manager.start(purpose: 'meeting')) as StartReady;
+      await without.session.setCameraEnabled(true);
+      await without.session.selectCamera('front');
+      expect(platform.cameraRunning, isFalse);
+      expect(platform.startCameraCalls, 0);
+    });
+  });
+
+  group('one permission belongs to one start', () {
+    test(
+      'a public end-observation call does not turn a skip into a grant',
+      () async {
+        final d = DebugEndpointPlatform(
+          platform,
+          source: InjectedCaptureSource(),
+          tap: PlaybackTap(),
+          initialOverride: const FacEndpointOverride.virtualOnly(),
+        );
+
+        await d.beginCatalogObservation();
+        await d.requestMicrophonePermission(); // Skipped: virtual-only.
+        d.setOverride(null);
+        await d.endCatalogObservation();
+        await d.endCatalogObservation(); // A host's own stray call.
+
+        expect(
+          await d.startNative(captureId: 'speaker-in', renderId: 'speaker-out'),
+          NativeGraphStart.unavailable,
+        );
+        expect(platform.startNativeCalls, 0);
+        expect(platform.permissionRequests, 0);
+      },
+    );
+
+    test('a granted permission is spent by the one start it was for', () async {
+      final d = DebugEndpointPlatform(
+        platform,
+        source: InjectedCaptureSource(),
+        tap: PlaybackTap(),
+      );
+
+      await d.requestMicrophonePermission();
+      expect(platform.permissionRequests, 1);
+      expect(
+        await d.startNative(captureId: 'speaker-in', renderId: 'speaker-out'),
+        NativeGraphStart.started,
+      );
+      await d.stopNative();
+
+      // No new ask: no real capture start.
+      expect(
+        await d.startNative(captureId: 'speaker-in', renderId: 'speaker-out'),
+        NativeGraphStart.unavailable,
+      );
+      expect(platform.startNativeCalls, 1);
+    });
+
+    test('a denied permission is not a grant', () async {
+      platform.permission = MicrophonePermission.denied;
+      final d = DebugEndpointPlatform(
+        platform,
+        source: InjectedCaptureSource(),
+        tap: PlaybackTap(),
+      );
+
+      await d.requestMicrophonePermission();
+
+      expect(
+        await d.startNative(captureId: 'speaker-in', renderId: 'speaker-out'),
+        NativeGraphStart.unavailable,
+      );
+      expect(platform.startNativeCalls, 0);
+    });
+
+    test('a playback-only real start needs no microphone permission', () async {
+      final d = DebugEndpointPlatform(
+        platform,
+        source: InjectedCaptureSource(),
+        tap: PlaybackTap(),
+      );
+
+      expect(
+        await d.startNative(renderId: 'speaker-out'),
+        NativeGraphStart.started,
+      );
+    });
+
+    test(
+      'observation pairs follow the adapter that was told, not the override',
+      () async {
+        final d = DebugEndpointPlatform(
+          platform,
+          source: InjectedCaptureSource(),
+          tap: PlaybackTap(),
+        );
+
+        await d.beginCatalogObservation(); // Real: forwarded.
+        d.setOverride(const FacEndpointOverride.virtualOnly());
+        await d.endCatalogObservation(); // Must still reach the same adapter.
+        expect(platform.beginCatalogObservationCalls, 1);
+        expect(platform.endCatalogObservationCalls, 1);
+
+        await d.beginCatalogObservation(); // Virtual-only: not forwarded.
+        d.setOverride(null);
+        await d.endCatalogObservation(); // So its end is not either.
+        expect(platform.beginCatalogObservationCalls, 1);
+        expect(platform.endCatalogObservationCalls, 1);
+      },
+    );
+  });
+
+  group('one live Session per manager', () {
+    test(
+      'a start that begins while another is starting is already active',
+      () async {
+        final first = manager.start(purpose: 'lobby');
+        final second = manager.start(purpose: 'meeting');
+
+        final result = await second;
+        expect(result, isA<StartAlreadyActive>());
+        expect((result as StartAlreadyActive).purpose, 'lobby');
+        expect(await first, isA<StartReady>());
+        expect(platform.startNativeCalls, 1);
+        expect(
+          await manager.start(),
+          isA<StartAlreadyActive>(),
+          reason: 'and the live Session answers the same way',
+        );
+      },
+    );
+  });
+
+  group('limits', () {
+    test('calls per second are held between 1 and the ceiling', () {
+      expect(
+        const FacDebugOptions(maxCallsPerSecond: 0).effectiveMaxCallsPerSecond,
+        1,
+      );
+      expect(
+        const FacDebugOptions(maxCallsPerSecond: -5).effectiveMaxCallsPerSecond,
+        1,
+      );
+      expect(
+        const FacDebugOptions(
+          maxCallsPerSecond: 1 << 30,
+        ).effectiveMaxCallsPerSecond,
+        FacDebugOptions.hardMaxCallsPerSecond,
+      );
+    });
+  });
 }

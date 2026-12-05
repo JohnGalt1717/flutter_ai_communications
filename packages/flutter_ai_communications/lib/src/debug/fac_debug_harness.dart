@@ -396,7 +396,7 @@ final class _Extensions {
         _calls.first.elapsed > const Duration(seconds: 1)) {
       _calls.removeFirst();
     }
-    if (_calls.length >= _options.maxCallsPerSecond) {
+    if (_calls.length >= _options.effectiveMaxCallsPerSecond) {
       return false;
     }
     _calls.add(Stopwatch()..start());
