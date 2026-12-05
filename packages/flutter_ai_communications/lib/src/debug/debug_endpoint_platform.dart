@@ -86,10 +86,16 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   EndpointOverride? get endpointOverride => _override;
 
   @override
-  CaptureSource get captureSource =>
-      _virtual && FacDebugEndpoints.isVirtual(_captureId)
-      ? source
-      : inner.captureSource;
+  CaptureSource get captureSource {
+    if (!_virtual) {
+      return inner.captureSource;
+    }
+    // A virtual Session never reaches the real adapter's capture, even to
+    // listen: without an injected microphone it reads nothing at all.
+    return FacDebugEndpoints.isVirtual(_captureId) ? source : _noCapture;
+  }
+
+  static const CaptureSource _noCapture = _NoCaptureSource();
 
   @override
   Future<List<Endpoint>> enumerateEndpoints() async =>
@@ -290,4 +296,14 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
 
   /// Closes the streams this decorator owns. The inner adapter is the host's.
   Future<void> dispose() => _overrideChanges.close();
+}
+
+final class _NoCaptureSource implements CaptureSource {
+  const _NoCaptureSource();
+
+  @override
+  bool get framesAreNative => false;
+
+  @override
+  Stream<Uint8List> frames(AudioFormat edge) => const Stream.empty();
 }
