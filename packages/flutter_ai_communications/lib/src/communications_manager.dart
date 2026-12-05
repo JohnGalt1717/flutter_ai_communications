@@ -4,17 +4,18 @@ part of '../flutter_ai_communications.dart';
 final class CommunicationsManager {
   /// Creates a Communications manager.
   ///
-  /// [platform] defaults to the registered federated adapter. Tests inject
-  /// [FakeCommunicationsPlatform].
+  /// [platform] defaults to the registered federated adapter. Tests inject a
+  /// fake adapter from the unpublished test-support package.
   CommunicationsManager({
     FlutterAiCommunicationsPlatform? platform,
     CoverageSource? coverageSource,
     Logger? logger,
-  }) : _platform = platform ?? FlutterAiCommunicationsPlatform.instance,
+  }) : _basePlatform = platform ?? FlutterAiCommunicationsPlatform.instance,
        _coverageSource = coverageSource ?? DefaultCoverageSource(),
        _logger = logger ?? Logger(PipelineLog.loggerName);
 
-  final FlutterAiCommunicationsPlatform _platform;
+  final FlutterAiCommunicationsPlatform _basePlatform;
+  late FlutterAiCommunicationsPlatform _platform = _basePlatform;
   final CoverageSource _coverageSource;
   final Logger _logger;
   static const _resolver = PreferenceResolver();
@@ -29,6 +30,25 @@ final class CommunicationsManager {
 
   /// In-call Camera preview, if running.
   CameraPreview? get cameraPreview => _preview;
+
+  /// Replaces the platform adapter this manager drives with [decorate] of the
+  /// original one, or restores the original with null (ADR-0035). For the
+  /// Sessions and Camera previews started after this call. Returns false and
+  /// changes nothing while a Session or Camera preview is live, so a live
+  /// Session never straddles two adapters.
+  bool decoratePlatform(
+    FlutterAiCommunicationsPlatform Function(
+      FlutterAiCommunicationsPlatform inner,
+    )?
+    decorate,
+  ) {
+    final live = _session;
+    if ((live != null && !live.isStopped) || _preview != null) {
+      return false;
+    }
+    _platform = decorate == null ? _basePlatform : decorate(_basePlatform);
+    return true;
+  }
 
   /// Idle camera catalog snapshot.
   Future<List<CameraEndpoint>> cameras() => _platform.enumerateCameras();
@@ -192,6 +212,31 @@ final class CommunicationsManager {
       resolvedPreference = preference.endpoints.isEmpty
           ? _boundPreference
           : preference.endpoints;
+      // An adapter's Endpoint override (ADR-0035) is an Explicit selection
+      // taken before the saved ranking. A refusal is a failed start: the
+      // ranking is never a fallback onto a device the override did not name.
+      final override = _platform.endpointOverride;
+      if (override != null && (direction.hasCapture || direction.hasPlayback)) {
+        final pick = override.pick(
+          catalog,
+          requireCapture: direction.hasCapture,
+          requireRender: direction.hasPlayback,
+        );
+        _log(PipelineLog.preferenceResolved, {
+          'override': pick.refused ? 'refused' : 'picked',
+        });
+        if (pick.refused) {
+          return const StartUnavailable();
+        }
+        preference = SessionPreference(
+          captureId: pick.captureId ?? preference.captureId,
+          renderId: pick.renderId ?? preference.renderId,
+          soundFloor: preference.soundFloor,
+          processor: preference.processor,
+          noiseCancelling: preference.noiseCancelling,
+          endpoints: preference.endpoints,
+        );
+      }
       resolution = _resolver.resolve(
         catalog: catalog,
         preference: resolvedPreference,

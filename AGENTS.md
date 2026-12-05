@@ -82,6 +82,7 @@ Load the skill before the work it covers:
 - Isolation is an event. No user-facing strings in the library (ADR-0005).
 - No `record`, `flutter_recorder`, or `flutter_soloud`. No ISpect dependency; log with `package:logging`.
 - Device-order preference persistence is host-owned. Camera is in scope (catalog, Session video, Camera preview, Transport plugin). Screen send is in scope: catalog, Screen pick, Share frame, native Production video path. Spec: `docs/spec-screen-v1.md`.
+- The Debug harness (ADR-0035) is debug-only: `kDebugMode`, one folder (`packages/flutter_ai_communications/lib/src/debug/`), exported only from `lib/debug.dart`, imported only by the example, one guarded `install` call, no define or flag can enable it. Add a marker to `tool/debug_harness_markers.txt` in the same change that adds a harness symbol or string. `FakeCommunicationsPlatform` is test code (`flutter_ai_communications_test_support`, `dev_dependencies` only).
 - Never uninstall the iOS example on hardware. Deleting the app forces a developer-account / Untrusted Developer re-approve. `flutter run` over the existing install is the retry. Android `adb uninstall` is only for an explicit OS-sheet reset.
 
 ## Testing

@@ -1,0 +1,29 @@
+# One marker per line. tool/debug_harness_guard.dart fails when a RELEASE build of the
+# example contains any of them, and the canary requires the harness ones in the debug kernel.
+# Add a marker in the same change that adds a harness symbol, string or response code.
+ext.fac.inject
+ext.fac.playback
+ext.fac.override
+ext.fac.info
+ext.fac.
+FacDebugHarness
+FacDebugHandle
+FacDebugOptions
+FacDebugEndpoints
+FacEndpointOverride
+FacInjectOutcome
+FacInjectResult
+InjectedCaptureSource
+PlaybackTap
+DebugEndpointPlatform
+ForwardingPlatform
+FakeCommunicationsPlatform
+src/debug/
+fac-debug-injected
+parseWavPcm
+readInjectFile
+WavPcm
+fileInjectionOff
+directoryMissing
+badBase64
+sourceActive

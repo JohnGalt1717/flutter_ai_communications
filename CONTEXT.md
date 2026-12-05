@@ -267,3 +267,27 @@ _Avoid_: snapshot (host), getUserMedia frame, calibration tap
 **captureScreenStill**:
 Session method that samples the screen-send Production path. Fails closed when screen send is not running. Not a Screen preview and not a picker thumb.
 _Avoid_: screenshot, picker preview, calibration tap
+
+**Capture source seam**:
+The platform-adapter hook that supplies the frames behind the one Capture stream. The default is the OS capture. A Capture source replaces only where the frames come from: Mute, Sound floor, Barge-in, Echo path, the Capture stream and its subscribers are the Session's, whichever source feeds it (ADR-0003, ADR-0035). It is read when a Session starts; it never replaces a live Session or its streams (ADR-0004).
+_Avoid_: second tap, mic mock, fake platform, audio input override
+
+**Injected capture source**:
+A Capture source whose frames are PCM pushed by debug tooling instead of read from the OS microphone, with silence frames at the Session capture Format whenever nothing is pushed, so the Capture stream never gaps. It exists only in a debug build (ADR-0035).
+_Avoid_: fake microphone, virtual mic (that is an OS device), mock capture, test tone
+
+**Injected Endpoint**:
+The injected microphone and the silent output the Debug harness adds to the one Endpoint catalog, with stable ids, as one Pair. Chosen the normal way (Endpoint preference, Explicit selection) or by the Endpoint override, a Session on both opens no native graph and no real device: capture comes from the Injected capture source and playback goes to the Playback tap. An Injected Endpoint is never mixed with a real one in one Session. The host supplies the display names; the library holds none (ADR-0005).
+_Avoid_: virtual device (that is an OS device), fake Endpoint, loopback
+
+**Playback tap**:
+A debug-only, bounded record of the bytes a Session hands to its render Endpoint, read by byte offset through the Dart API or `ext.fac.playback`. For the Injected Endpoint's silent output it is the only place the bytes go. It is not the Capture stream and not a Test record.
+_Avoid_: render tap, output tap, speaker capture, recorder
+
+**Endpoint override**:
+A debug-only choice of capture and render Endpoint, by id or exact name, taken as an Explicit selection before the saved Endpoint preference every time a Session starts. Virtual-only fails closed: only the Injected Endpoints exist, and a start they cannot meet is refused with a value, never run on a real device (ADR-0035).
+_Avoid_: forced route, device pin, preference override
+
+**Debug harness**:
+The debug-build-only library a host or example installs on the Communications manager to add the Injected Endpoints and open its VM service extensions (`ext.fac.*`). Compiled behind `kDebugMode` only, never profile or release, enabled by nothing but that mode and the host's own call; a release build must contain none of its symbols or strings (ADR-0035).
+_Avoid_: test hook, backdoor, dev mode, debug panel (the harness has no UI)

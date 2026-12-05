@@ -114,6 +114,50 @@ jobs:
         working-directory: example
         run: flutter build linux --debug
 
+  debug-harness-guard:
+    name: Debug harness guard (release AOT)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev \
+            libpulse-dev libpipewire-0.3-dev libspa-0.2-dev \
+            libgdk-pixbuf-2.0-dev libx11-dev
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Pub get (workspace)
+        run: flutter pub get
+
+      # ADR-0035: only debug.dart and the example import the debug folder, the
+      # one install call is under kDebugMode, nothing but kDebugMode enables
+      # it, and the guard itself fails on each kind of bad tree.
+      - name: Source check and self-test
+        run: |
+          dart tool/debug_harness_guard.dart source
+          dart tool/debug_harness_guard.dart selftest
+
+      # Builds the example for Linux in RELEASE and fails if the AOT output
+      # holds any marker from tool/debug_harness_markers.txt.
+      - name: Release build, marker search
+        run: dart tool/debug_harness_guard.dart release
+
+      # The same markers must be in the debug kernel, so a clean release
+      # search is not a search that cannot find them.
+      - name: Debug build, canary
+        run: dart tool/debug_harness_guard.dart canary
+
   ios-route-policy:
     name: iOS route policy (Swift)
     runs-on: macos-latest

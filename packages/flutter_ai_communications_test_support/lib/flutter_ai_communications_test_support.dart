@@ -5,3 +5,4 @@
 library;
 
 export 'src/endpoint_catalog_contract.dart';
+export 'src/fake_communications_platform.dart';

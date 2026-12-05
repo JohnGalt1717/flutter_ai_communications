@@ -53,10 +53,11 @@ final class Session {
     isolation = _isolationController.stream;
     coverage = _coverageController.stream;
     statuses = _statusController.stream;
-    _captureSub = platform.nativeCapture.listen(
-      _onNativeCapture,
-      onError: _captureController.addError,
-    );
+    final captureSource = platform.captureSource;
+    _captureFramesNative = captureSource.framesAreNative;
+    _captureSub = captureSource
+        .frames(captureFormat)
+        .listen(_onNativeCapture, onError: _captureController.addError);
     _isolationSub = platform.isolation.listen(
       _onIsolation,
       onError: _isolationController.addError,
@@ -139,6 +140,7 @@ final class Session {
   final StreamController<SessionStatus> _statusController;
 
   StreamSubscription<Uint8List>? _captureSub;
+  late final bool _captureFramesNative;
   StreamSubscription<IsolationEvent>? _isolationSub;
   StreamSubscription<void>? _processorUnavailableSub;
   StreamSubscription<Coverage>? _coverageSub;
@@ -1191,6 +1193,11 @@ final class Session {
   }
 
   Uint8List _fromNativeCapture(Uint8List bytes) {
+    if (!_captureFramesNative) {
+      // A Capture source that is not the OS one already speaks the capture
+      // Format (ADR-0035).
+      return bytes;
+    }
     final native = _nativeCaptureFormat ?? captureFormat;
     if (native == captureFormat) {
       return bytes;
