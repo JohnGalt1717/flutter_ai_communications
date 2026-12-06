@@ -11,6 +11,7 @@ import 'package:web/web.dart' as web;
 
 import 'src/browser_media_devices.dart';
 import 'src/media_devices_source.dart';
+import 'src/route_failure.dart';
 import 'src/web_catalog_platform.dart';
 import 'src/web_endpoint_policy.dart';
 
@@ -229,7 +230,7 @@ final class FlutterAiCommunicationsWeb extends WebCatalogPlatform {
           return;
         }
       }
-      await _startGraph();
+      await asRouteFailure(_startGraph);
     }
   }
 

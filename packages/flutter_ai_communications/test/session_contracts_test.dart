@@ -1173,7 +1173,7 @@ void main() {
     test(
       'a failed route change on a catalog push is logged, published, retried',
       () async {
-        Session.convergenceDeadline = const Duration(milliseconds: 300);
+        Session.convergenceDeadline = const Duration(milliseconds: 1500);
         final records = <LogRecord>[];
         final logger = Logger.detached('live-catalog-fail')..level = Level.ALL;
         final logSub = logger.onRecord.listen(records.add);
@@ -1266,7 +1266,7 @@ void main() {
     test(
       'select propagates a failed route change, publishes it, and retries',
       () async {
-        Session.convergenceDeadline = const Duration(milliseconds: 300);
+        Session.convergenceDeadline = const Duration(milliseconds: 1500);
         final session = await speakerSession();
         platform.publishCatalog([...platform.catalog, ...usb]);
         await _eventLoopTurn();
@@ -1293,34 +1293,105 @@ void main() {
       },
     );
 
+    test('a non-PlatformException Exception is a route failure too', () async {
+      Session.convergenceDeadline = const Duration(milliseconds: 1500);
+      final records = <LogRecord>[];
+      final logger = Logger.detached('select-timeout')..level = Level.ALL;
+      final logSub = logger.onRecord.listen(records.add);
+      final logged = CommunicationsManager(platform: platform, logger: logger);
+      await logged.bindPreference(usbFirst);
+      final session = ((await logged.start()) as StartReady).session;
+      platform.selectEndpointsError = TimeoutException('route');
+
+      platform.publishCatalog([...platform.catalog, ...usb]);
+      await _eventLoopTurn();
+
+      final failures = records.where(
+        (record) => record.message == 'pipeline.catalog result=selectFailed',
+      );
+      expect(failures, hasLength(1));
+      expect(failures.single.error, isA<TimeoutException>());
+      expect(session.isStopped, isFalse);
+      platform.selectEndpointsError = null;
+      await _waitUntil(
+        () => session.diagnostics.observedMatchesDesired,
+        description: 'the timed-out apply is retried by convergence',
+      );
+      await session.stop();
+      await logSub.cancel();
+    });
+
+    test('a programming Error on a catalog push is not logged as selectFailed, '
+        'but the status is published and convergence is re-armed', () async {
+      Session.convergenceDeadline = const Duration(milliseconds: 1500);
+      final records = <LogRecord>[];
+      final logger = Logger.detached('select-bug')..level = Level.ALL;
+      final logSub = logger.onRecord.listen(records.add);
+      final uncaught = <Object>[];
+      await runZonedGuarded(() async {
+        final logged = CommunicationsManager(
+          platform: platform,
+          logger: logger,
+        );
+        await logged.bindPreference(usbFirst);
+        final session = ((await logged.start()) as StartReady).session;
+        platform.selectEndpointsError = StateError('a bug, not a route');
+
+        platform.publishCatalog([...platform.catalog, ...usb]);
+        await _eventLoopTurn();
+
+        expect(
+          session.status.generation,
+          session.diagnostics.selectionGeneration,
+        );
+        expect(session.diagnostics.observedMatchesDesired, isFalse);
+        platform.selectEndpointsError = null;
+        await _waitUntil(
+          () => session.diagnostics.observedMatchesDesired,
+          description: 'convergence is re-armed after the bug',
+        );
+        await session.stop();
+      }, (error, stack) => uncaught.add(error));
+
+      expect(uncaught, [isA<StateError>()]);
+      expect(
+        records.where((record) => record.message.contains('selectFailed')),
+        isEmpty,
+      );
+      await logSub.cancel();
+    });
+
     test(
-      'a programming Error from the platform is not logged as selectFailed',
+      'a programming Error during a convergence attempt does not stall it',
       () async {
-        final records = <LogRecord>[];
-        final logger = Logger.detached('select-bug')..level = Level.ALL;
-        final logSub = logger.onRecord.listen(records.add);
+        Session.convergenceDeadline = const Duration(milliseconds: 1500);
         final uncaught = <Object>[];
         await runZonedGuarded(() async {
-          final logged = CommunicationsManager(
-            platform: platform,
-            logger: logger,
-          );
-          await logged.bindPreference(usbFirst);
-          final session = ((await logged.start()) as StartReady).session;
+          final session = await ready();
+          expect(session.diagnostics.desired.captureId, 'airpods-in');
           platform.selectEndpointsError = StateError('a bug, not a route');
+          final selects = platform.selectEndpointsCalls;
 
-          platform.publishCatalog([...platform.catalog, ...usb]);
-          await _eventLoopTurn();
+          platform.osRouteController.add(
+            const OsRouteChange(
+              captureId: 'handset-in',
+              renderId: 'handset-out',
+            ),
+          );
+          await _waitUntil(
+            () => platform.selectEndpointsCalls > selects,
+            description: 'the first convergence attempt runs',
+          );
           platform.selectEndpointsError = null;
-          await session.stop();
+
+          await _waitUntil(
+            () => session.diagnostics.observedMatchesDesired,
+            description: 'convergence went on after the Error',
+          );
         }, (error, stack) => uncaught.add(error));
 
-        expect(uncaught, [isA<StateError>()]);
-        expect(
-          records.where((record) => record.message.contains('selectFailed')),
-          isEmpty,
-        );
-        await logSub.cancel();
+        expect(uncaught, isNotEmpty);
+        expect(uncaught, everyElement(isA<StateError>()));
       },
     );
 

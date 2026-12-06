@@ -1616,6 +1616,11 @@ final class Session {
         );
       } on Exception catch (error, stack) {
         return _SelectFailure(error, stack);
+      } on Error {
+        // A bug is not a route failure and stays loud, but it must not leave
+        // a stale status and no retry behind it.
+        _publishAndConverge();
+        rethrow;
       }
       _adoptNativeFormats(_platform.lastNativeFormats);
     }
@@ -1956,31 +1961,36 @@ final class Session {
       'attempt': _convergenceAttempts,
       'maxAttempts': maxConvergenceAttempts,
     });
-    var failed = false;
     try {
-      await _platform.selectEndpoints(
-        captureId: direction.hasCapture ? _applied.captureId : null,
-        renderId: direction.hasPlayback ? _applied.renderId : null,
-      );
-    } on Exception catch (error, stack) {
-      _logger.warning(
-        PipelineLog.line(PipelineLog.applied, {
-          'result': 'selectFailed',
-          'attempt': _convergenceAttempts,
-        }),
-        error,
-        stack,
-      );
-      failed = true;
-    }
-    if (!failed) {
-      _adoptNativeFormats(_platform.lastNativeFormats);
-    }
-    _publishStatus(_computeStatus());
-    if (!diagnostics.observedMatchesDesired) {
-      _scheduleConvergence();
-    } else {
-      _resetConvergence();
+      var failed = false;
+      try {
+        await _platform.selectEndpoints(
+          captureId: direction.hasCapture ? _applied.captureId : null,
+          renderId: direction.hasPlayback ? _applied.renderId : null,
+        );
+      } on Exception catch (error, stack) {
+        _logger.warning(
+          PipelineLog.line(PipelineLog.applied, {
+            'result': 'selectFailed',
+            'attempt': _convergenceAttempts,
+          }),
+          error,
+          stack,
+        );
+        failed = true;
+      }
+      if (!failed) {
+        _adoptNativeFormats(_platform.lastNativeFormats);
+      }
+    } finally {
+      // A bug (an Error) propagates, but the next attempt is still armed so
+      // convergence does not stall behind it.
+      _publishStatus(_computeStatus());
+      if (!diagnostics.observedMatchesDesired) {
+        _scheduleConvergence();
+      } else {
+        _resetConvergence();
+      }
     }
   }
 
