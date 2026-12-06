@@ -1,0 +1,78 @@
+# gn args for the Linux x64 libwebrtc build (A6a).
+#
+# These are the ONLY change the library makes to Google's m150 build: arguments,
+# never a patch (ADR-0036, F21). build_linux.sh substitutes @TARGET_CPU@ and
+# writes this file to out/<target>/args.gn. Every argument says why it is here.
+
+# --- Platform ---------------------------------------------------------------
+target_os = "linux"
+# Substituted: x64 (arm64 cross-builds with Chromium's arm64 sysroot).
+target_cpu = "@TARGET_CPU@"
+
+# --- Flavour ----------------------------------------------------------------
+# Release code. A debug libwebrtc is several times larger and slower, and the
+# shim links this archive into a release shared library.
+is_debug = false
+# Link-time assertions and debug-only checks off; also keeps this a plain
+# (non-"official") build, which skips ThinLTO and is much faster to build.
+is_official_build = false
+# One static libwebrtc.a. The hook links it into the single fac_rtc shared
+# library; a component build would scatter many .so files.
+is_component_build = false
+# No debug info. Keeps the archive small (symbol_level=2 is several GB). The
+# shim's own symbols are unaffected. Raise to 1 for line tables if a crash needs
+# them.
+symbol_level = 0
+# Warnings are not errors: the pinned toolchain is Chromium's own, but a
+# harmless new-warning must never stop a rebuild on a host.
+treat_warnings_as_errors = false
+
+# --- Local build driver ------------------------------------------------------
+# Plain local ninja, so -j (and nice/ionice) bound the load on a shared host.
+# m150 defaults to siso with remote execution (RBE), which is a Google service,
+# and the library builds on its own hosts only.
+use_siso = false
+use_reclient = false
+
+# --- What is NOT built ------------------------------------------------------
+# No unit tests, examples or tools: they are most of the targets and none is
+# shipped. (rtc_include_tests also keeps gtest/gmock out of the checkout deps.)
+rtc_include_tests = false
+rtc_build_examples = false
+rtc_build_tools = false
+# No protobuf: the only users are the RTC event log and some test tools. Drops
+# the protobuf dependency and its symbols from the archive.
+rtc_enable_protobuf = false
+
+# --- Codecs (decision F16: VP8 and VP9 only on Windows and Linux) -----------
+# No H.264: it needs OpenH264 and FFmpeg and raises a licence question. The
+# stock VP8 (libvpx), VP9 and AV1 software codecs stay. (ffmpeg_branding is not
+# a webrtc arg on this branch: gn reports it as having no effect.)
+rtc_use_h264 = false
+proprietary_codecs = false
+
+# --- Desktop capture is not libwebrtc's job ----------------------------------
+# FAC captures the screen and camera natively and feeds frames in (ADR-0013).
+# libwebrtc's own X11/PipeWire desktop capturer would only add dependencies.
+rtc_use_x11 = false
+rtc_use_pipewire = false
+
+# --- C++ standard library ----------------------------------------------------
+# Linux keeps Chromium's libc++ (use_custom_libcxx = true, the default). The
+# archive therefore uses the std::__Cr ABI, and the shim MUST be compiled
+# against the libc++ headers this build packages (include-libcxx/). Switching to
+# libstdc++ is not supported by Chromium's toolchain. Windows is the opposite
+# (use_custom_libcxx = false) so MSVC can compile the shim; see gn/windows-x64.gn.
+use_custom_libcxx = true
+# Bundled clang and lld from the pinned checkout (downloaded by gclient hooks),
+# and Chromium's Debian sysroot: the archive does not depend on the host's
+# compiler, glibc or headers.
+is_clang = true
+use_sysroot = true
+# lld stays on (the default). Consequence for the consumer: Chromium then compiles
+# every object with ELF CREL relocations (build/config/compiler/BUILD.gn), which
+# GNU ld and gold cannot read ("unknown architecture of input file"). The fac_rtc
+# shim MUST be linked with lld (-fuse-ld=lld, LLVM 19 or newer). use_lld = false
+# was tried and does not work: Chromium's own host tools (protoc) then link with
+# GNU ld and fail on index-less archives, and no gn arg turns CREL off by itself.
+use_lld = true
