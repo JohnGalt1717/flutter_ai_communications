@@ -587,7 +587,9 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
         .where((entry) => entry.enabled)
         .firstOrNull
         ?.id;
-    final injected = FacDebugEndpoints.isVirtualCamera(cameraId ?? firstEnabled);
+    final injected = FacDebugEndpoints.isVirtualCamera(
+      cameraId ?? firstEnabled,
+    );
     if (injected && _cameraSupported) {
       return CameraPermission.granted;
     }
