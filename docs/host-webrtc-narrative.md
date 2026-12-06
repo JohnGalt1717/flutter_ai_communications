@@ -1,5 +1,9 @@
 # Host narrative: WebRTC Transport plugin
 
+> ADR-0036 supersedes the ownership below: the Transport plugin will own the PeerConnection (a Peer link) and the host will carry its Signals. This narrative describes the shipped API until plan PR B7 (`docs/plans/media-plane-pr-breakdown.md`) rewrites it.
+>
+> During phase A of that plan the example keeps `FlutterWebRtcLoopback` for video only. Its audio loopback moves to two library Peer links on the example's Session. B7 removes `FlutterWebRtcLoopback`.
+
 The Communications manager does not own a PeerConnection. The host does.
 `flutter_ai_communications_webrtc` attaches as a Video sink and yields a
 **Send track**. The host `addTrack`s that handle on its own PeerConnection.

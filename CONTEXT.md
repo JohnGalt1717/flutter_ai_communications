@@ -1,6 +1,6 @@
 # Communications
 
-The domain of a communications Session: capture, render, pairing, cameras, screen share, Endpoint preference, Camera preference, sound floor, barge-in, coverage, and in-call Camera preview. The host owns signaling, preference persistence, tile layout, and product UI. A Transport plugin (or host-pumped Transport) moves media on the wire. Lobby is a Session whose attachments are diagnostic; join destroys it and starts a new Session.
+The domain of a communications Session: capture, render, pairing, cameras, screen share, Endpoint preference, Camera preference, sound floor, barge-in, coverage, and in-call Camera preview. The host owns signaling, preference persistence, tile layout, and product UI. A Transport plugin (or host-pumped Transport) moves media on the wire; with WebRTC the Communications manager owns the Media plane and the host carries its Signals. Lobby is a Session whose attachments are diagnostic; join destroys it and starts a new Session.
 
 ## Language
 
@@ -9,7 +9,7 @@ The live communications context an app holds. Any combination of audio send, aud
 _Avoid_: engine, client, call, chat, Setup
 
 **Communications manager**:
-The public module that creates and drives at most one Session and at most one Camera preview. The host attaches signaling, a Transport plugin or other Transport, and optional Coverage source to the Session.
+The public module that creates and drives at most one Session and at most one Camera preview. The host attaches signaling, a Transport plugin or other Transport, and optional Coverage source to the Session. With the Media plane (ADR-0036, not yet built), the WebRTC Transport plugin is instead passed to `start()` (`start(transport:)`, plan PR A1), and the host carries its Signals.
 _Avoid_: Audio manager, engine, plugin (the manager is not a plugin), recorder
 
 **Endpoint**:
@@ -58,7 +58,7 @@ _Avoid_: device matrix, brand list, ANC list
 
 **Barge-in**:
 User speech that interrupts playback without clipping the first word.
-_Avoid_: interrupt, duck, cutoff
+_Avoid_: interrupt, cutoff, Duck (a gain on AI voice while a remote speaks, not an interruption)
 
 **Isolation**:
 The iOS microphone isolation / voice-isolation mode the Session can detect while noise cancelling is on. Automatic Mic Mode may use Isolation on the handset and Standard on speakerphone. The host owns the prompt; the Session can open the system Isolation UI when asked. If Isolation stays off or is unavailable, the Session raises the Sound floor.
@@ -70,18 +70,18 @@ _Avoid_: offline, bad connection, airplane mode (those are Coverage reasons, not
 
 **Transport**:
 Whatever moves media between Session edges and the network — a host-pumped PCM path or a Transport plugin. Signaling stays host-owned.
-_Avoid_: websocket, hub, connection, PeerConnection (the host owns that object)
+_Avoid_: websocket, hub, connection, PeerConnection (that is a Peer link)
 
 **Transport plugin**:
-A companion package that binds Session edges to a wire protocol. First is WebRTC; later WebTransport and others. It takes local audio and video from the Session, delivers inbound audio into Session playback, and yields one Video surface per inbound video stream. It does not own signaling, roster, chat, or tile layout. It provides a Video sink that attaches to the Session and yields Send tracks the host addTracks on a PeerConnection the host constructs. When the host sends its own flutter_webrtc camera track, the plugin runs the Video processor on that track in place (ADR-0032). The plugin package is not the Video sink type and does not create PeerConnection types.
-_Avoid_: Video sink (the Session attachment type), Transport (the movement of media, not the package), PeerConnection (host-owned)
+A companion package that binds Session edges to a wire protocol. First is WebRTC; later WebTransport and others. Today the WebRTC Transport plugin yields Send tracks for a host-constructed PeerConnection (ADR-0018) and can run the Video processor on the host's flutter_webrtc camera track (ADR-0032). The target (ADR-0036, built by the media-plane plan) is that it owns the Media plane: it opens Peer links on the live Session, sends the Capture stream and each Production video path on them, plays Far-end audio through Session playback, and yields one Video surface per inbound video stream. It never owns signaling, roster, chat, or tile layout; the host carries its Signals. The plugin package is not the Video sink type.
+_Avoid_: Video sink (the Session attachment type), Transport (the movement of media, not the package), PeerConnection (that is a Peer link)
 
 **Send track**:
-The outbound video handle a Transport plugin yields from one Production video path so the host can addTrack on its own PeerConnection. Camera and screen are two Send tracks. Null while Camera-off or while screen send is not running. Mute-video keeps the camera handle. Not a PeerConnection, not a MediaStream, and not the local Video surface.
+The outbound video of one Production video path as the Transport plugin sends it on every Peer link of the Session (ADR-0036); before that is built, a handle the host addTracks on its own PeerConnection (ADR-0018). Camera and screen are two Send tracks. Null while Camera-off or while screen send is not running. Mute-video keeps the camera handle. Not a Peer link, not a MediaStream, and not the local Video surface.
 _Avoid_: MediaStreamTrack (host flutter_webrtc type), MediaStream, PeerConnection, Video surface (local preview), PIP, stitch
 
 **Format**:
-The encoding, sample rate, and channel layout of a Session edge — capture out or playback in. Capture and playback Formats may differ.
+The encoding, sample rate, and channel layout of a Session edge — capture out or playback in. Capture and playback Formats may differ. A Session with the Media plane has two capture edges: the capture Format (the AI tap) and the Meeting Format (every Peer link), both declared, each with its own Conversion path (ADR-0036).
 _Avoid_: codec (alone), rate (alone)
 
 **Mute**:
@@ -102,7 +102,7 @@ _Avoid_: echo mode, AEC state, route echo
 
 **Render gate**:
 The Session's half-duplex protection on an open Echo path while Noise cancelling is on. While the Session renders, plus a short tail, the Capture stream carries silence frames and local Barge-in is not detected. The Baseline sound floor is also raised to the open-air step. Local Barge-in is allowed whenever the Render gate is not active: the Echo path is not open, or Noise cancelling is off (then nothing is gated, even on an open path).
-_Avoid_: mute (that is the user's Mute), duck, half-duplex (as the type name), echo suppression
+_Avoid_: mute (that is the user's Mute), Duck (a gain on AI voice, not a capture gate), half-duplex (as the type name), echo suppression
 
 **Isolation event**:
 A Session signal that Isolation is required, still off, or unavailable. The host owns every prompt string and dialog.
@@ -157,7 +157,7 @@ The selection of a verified Native Format from Endpoint capabilities, preferring
 _Avoid_: format fallback, retry rate
 
 **Conversion path**:
-How a Session edge Format is related to the Native Format: identity, a single Dart converter, or a verified platform converter. Never two converters on the same edge.
+How a Session edge Format is related to the Native Format: identity, a single Dart converter, or a verified platform converter. Never two converters on the same edge. The converter is a single Dart converter, a verified platform converter, or the native media core's single resampler (ADR-0036). There is no exception: on a Media plane Session the AI tap and each Peer link convert from the native frames, so a mid-Session native rate change does not put two conversions in series (ADR-0036; plan F5).
 _Avoid_: transcoder chain, resample mode
 
 **Session status**:
@@ -165,7 +165,7 @@ The structured current readiness or failure state, including success, warning, o
 _Avoid_: error string, log state
 
 **Capture stream**:
-The Session byte stream — floor-applied, mute as silence, capture Format. Transport plugin, visualizer, VOD, and Test record subscribe to it. Server ingest for an interview file taps this stream together with the camera Send track and the screen Send track. There is no second “pretty” tap. Camera preview has no Capture stream.
+The Session byte stream — floor-applied, mute as silence, capture Format. Transport plugin, visualizer, VOD, and Test record subscribe to it. With the Media plane, the Capture connector hands the same frames to the AI tap at the capture Format and to every Peer link at the Meeting Format (ADR-0003 as amended by ADR-0036); a Device-audio Peer link is the one time-limited exception that does not send it. Server ingest for an interview file taps this stream together with the camera Send track and the screen Send track. There is no second “pretty” tap. Camera preview has no Capture stream.
 _Avoid_: listen (as a distinct stream), visualizer stream (as a distinct stream), mixdown
 
 **Start result**:
@@ -177,7 +177,7 @@ The native proof suite that drives the example lobby (permission, device picks, 
 _Avoid_: marionette
 
 **Barge-in policy**:
-Whether barge-in is detected locally (flush playback, keep preroll) or left to the remote VAD.
+Whether barge-in is detected locally (flush AI voice, keep preroll) or left to the remote VAD. Far-end audio is never flushed.
 _Avoid_: interrupt mode
 
 **Camera Endpoint**:
@@ -245,7 +245,7 @@ The Video Format a camera or screen graph actually runs. For a camera, negotiati
 _Avoid_: requested format, backend format (that is audio Native Format)
 
 **Session settings**:
-The start-able description of a Session: direction, Formats, Video Format, Endpoint and camera Explicit selection, preferences used, Video processor, Mute, Camera-off, purpose, and the other start arguments. Readable from a live Session and passable to a later start() after that Session is stopped. Does not include a Transport plugin, inbound Video surfaces, live streams, or screen send. Passing settings into start() never starts screen send; the host must startScreenShare again.
+The start-able description of a Session: direction, Formats, Video Format, Endpoint and camera Explicit selection, preferences used, Video processor, Mute, Camera-off, Duck, purpose, and the other start arguments. Readable from a live Session and passable to a later start() after that Session is stopped. Does not include a Transport plugin, inbound Video surfaces, live streams, or screen send. Passing settings into start() never starts screen send; the host must startScreenShare again.
 _Avoid_: joinFromLobby, promote, clone session
 
 **Camera preview**:
@@ -291,3 +291,73 @@ _Avoid_: forced route, device pin, preference override
 **Debug harness**:
 The debug-build-only library a host or example installs on the Communications manager to add the Injected Endpoints and open its VM service extensions (`ext.fac.*`). Compiled behind `kDebugMode` only, never profile or release, enabled by nothing but that mode and the host's own call; a release build must contain none of its symbols or strings (ADR-0035).
 _Avoid_: test hook, backdoor, dev mode, debug panel (the harness has no UI)
+
+### Media plane
+
+**Media plane**:
+Everything WebRTC carries for one Session: the PeerConnection factory and its audio device, every Peer link, the audio and video each sends, and the Far-end audio and inbound video each receives. The target (ADR-0036, not yet built) is that the Communications manager owns it through the WebRTC Transport plugin, and the host owns signaling, consent, roster, chat, and layout.
+_Avoid_: WebRTC client, call engine, meeting stack, host PeerConnection
+
+**Peer link**:
+One library-owned PeerConnection bound to the live meeting Session. A Session may hold several (a meeting and a side channel); every one sends the same Capture stream and the same Send tracks. There is no Peer link on a lobby Session, and closing one never ends the Session or replaces its streams (ADR-0004).
+_Avoid_: PeerConnection (as the public type), call, connection, peer
+
+**Signal**:
+One SDP description, ICE candidate, or end-of-candidates that a Peer link emits for the host to carry to the far side, or that the host delivers from it. The library never opens a signaling socket.
+_Avoid_: message, SDP (alone), media.signal (that is a host channel)
+
+**Capture connector**:
+The one fan-out of each Capture stream frame, after Mute, the Sound floor, and the Render gate, to its consumers: every Peer link at the Meeting Format, and the AI tap at the Session's capture Format. Every consumer gets the same frames at the same instants; each has at most one Conversion path from them.
+_Avoid_: splitter, mixer, second tap, connector (alone)
+
+**Meeting Format**:
+The Format a Peer link's audio send takes from the Capture connector: the rate the capture device runs at Session start (typically 48 kHz), mono unless Music mode is on, fixed for the life of the Session. The library does not resample it for the wire; the Opus encoder negotiates its own rate. If the native rate changes mid-Session, the adapter converts the new native rate to the Meeting Format, so a Peer link never sees a change (ADR-0004).
+_Avoid_: wire rate, Opus rate, 48 kHz contract
+
+**AI tap**:
+The Capture stream as a realtime AI backend subscribes to it: the Session's capture Format, PCM16 mono 24 kHz by default, made by one on-device conversion from the native capture rate (never two in series, even after a mid-Session native rate change; plan F5). The same frames a Peer link sends, not a second tap and not processed differently.
+_Avoid_: AI stream, AI mic, second tap, pretty tap
+
+**Music mode**:
+A capture option for high-fidelity meeting audio: the device's full rate, stereo where the Endpoint has it, noise suppression and the Sound floor off, and a music Opus bitrate. The AI tap is still one on-device resample to its Format. Off by default (voice capture); designed for, not yet built (ADR-0036).
+_Avoid_: audio mode, HD audio, original sound, high-fidelity mode
+
+**AI voice**:
+The audio a host hands to Session playback from its AI backend. Barge-in flushes it and Duck lowers it.
+_Avoid_: TTS, bot audio, playback (alone)
+
+**Far-end audio**:
+Decoded audio from a Peer link's remote participants. It plays through Session playback beside AI voice, so the platform echo canceller hears it and render routing stays the Session's. Barge-in never flushes it. On a Device-audio Peer link, WebRTC's own device plays it instead, so it is not in Session playback.
+_Avoid_: remote track, playout, inbound PCM
+
+**Duck**:
+Lowering AI voice by about 12 dB while Far-end audio carries a remote human speaking, and restoring it after. It never touches Far-end audio or the Capture stream. On by default; a Session setting turns it off, and the host can mark a remote as not human so its audio never ducks.
+_Avoid_: Barge-in (local speech flushing AI voice), Render gate, Mute, attenuation
+
+**Device-audio Peer link**:
+A Peer link whose meeting audio WebRTC's own device captures, echo-cancels, and plays, instead of the Capture stream and Session playback. Windows only, until the library has Windows echo cancellation; the device still follows the Session's resolved Pair, and the AI tap still comes from the Session. A time-limited exception to ADR-0003 (ADR-0036).
+_Avoid_: legacy mode, fallback, flutter_webrtc audio
+
+**Library audio device module**:
+The library's own implementation of libwebrtc's audio device interface on Windows and Linux. It records the Capture stream's frames from the native send ring and plays the mix of Far-end audio into the native receive ring that Session playback reads, and it opens no microphone or speaker. It is what `RTCAudioDevice` is on Apple and the recordingless device is on Android (ADR-0036).
+_Avoid_: ADM (alone), dummy device, null device, fake audio device
+
+**Screen audio track**:
+The audio track a Peer link sends for system audio on screen send. It is never mixed into the Capture stream (ADR-0023) and stops with screen send.
+_Avoid_: system audio stream, desktop audio, mixed audio
+
+**Injected camera source**:
+A debug-only source at the head of the camera Production video path: frames from a file in the Debug harness directory or a generated pattern that carries a frame counter, in place of the camera. Everything after it is real: Video processor, Video surface, Still, and the Send track on every Peer link.
+_Avoid_: fake camera, virtual camera (that is an OS device), test pattern (as the type name)
+
+**Injected screen source**:
+The same for the screen-send Production video path. It runs no OS picker and no screen-recording permission; those stay human or OS-sheet checks.
+_Avoid_: fake screen, virtual display
+
+**Synthetic endpoint event**:
+A debug-only Endpoint catalog or OS route event the Debug harness emits as if the OS had: an Endpoint added or removed, the OS default moved, capabilities changed, or a route moved. Everything above the native graph reacts for real; the OS route does not move.
+_Avoid_: fake device, mock event, device switch (that is a real one)
+
+**Silent render**:
+A debug-only Session playback mode that writes to the Playback tap and to no output device, so a device under test makes no sound and its volume is never touched.
+_Avoid_: mute (that is the user's Mute), null sink (an OS device)

@@ -2,6 +2,10 @@
 
 WebRTC **Transport plugin** for `flutter_ai_communications`.
 
+> ADR-0036: this package will own the PeerConnection (a Peer link) and the
+> host will only carry its Signals. The text below is the shipped API until
+> that lands (`docs/plans/media-plane-pr-breakdown.md`).
+
 Attach `WebrtcVideoSink` to a live Session after StartReady or `enableVideo`.
 The sink yields a camera **Send track** on `localVideos` and a screen Send
 track on `localScreens` while screen send is running. The host `addTrack`s

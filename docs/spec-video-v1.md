@@ -13,7 +13,7 @@ The public module is the Communications manager (today’s `CommunicationsManage
 rename). At most one Session and at most one Camera preview. Lobby is a Session
 with no Transport plugin. Join is host `stop` + `start`, optionally passing
 Session settings. Meeting attaches a Transport plugin (WebRTC now, WebTransport
-later). The plugin owns PeerConnection/RTP; the host owns signaling, roster,
+later). The plugin owns PeerConnection/RTP (ADR-0036); the host owns signaling, roster,
 chat, and tile layout. Inbound audio enters Session playback. Each inbound
 video stream is a Video surface.
 
@@ -73,7 +73,8 @@ in the federated packages.
   never mix.
 - Companion package `flutter_ai_communications_webrtc` is the WebRTC Transport
   plugin: `WebrtcVideoSink` yields a camera Send track and a screen Send
-  track. The host owns PeerConnection and signaling. Local self-view stays
+  track. The host owns signaling; under ADR-0036 the plugin owns the
+  PeerConnection (a Peer link), replacing host addTrack. Local self-view stays
   Video surface. Stills are `captureStill` / `captureScreenStill` (ADR-0030).
 - Screen send native graphs: `docs/spec-screen-v1.md`.
 - Linux camera graph is V4L2 → Texture (in tree). Windows Media Foundation
