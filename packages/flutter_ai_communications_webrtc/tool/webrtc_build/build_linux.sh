@@ -68,7 +68,7 @@ Options:
   --resolve-latest    Print the current head of $WEBRTC_BRANCH and exit.
 Environment: FAC_WEBRTC_WORK, FAC_WEBRTC_JOBS, FAC_WEBRTC_BUILD_REV, FAC_WEBRTC_LOCK,
   FAC_WEBRTC_MIN_DISK_GIB, FAC_WEBRTC_MIN_MEM_GIB, FAC_WEBRTC_PAUSE_BELOW_GIB,
-  FAC_WEBRTC_RESUME_ABOVE_GIB (all numbers are non-negative integers).
+  FAC_WEBRTC_RESUME_ABOVE_GIB (all numbers are plain integers, no leading zeros, at most 6 digits).
 EOF
 }
 
@@ -86,7 +86,9 @@ done
 
 # --- Validate input before anything touches the disk -------------------------
 for v in JOBS BUILD_REV MIN_FREE_GIB_DISK MIN_AVAIL_GIB_START PAUSE_BELOW_GIB RESUME_ABOVE_GIB; do
-  [[ "${!v}" =~ ^[0-9]+$ ]] || fatal "$v must be a non-negative integer, got '${!v}'"
+  # No leading zeros (bash would read 010 as octal and 08 as an error) and at most
+  # six digits (no arithmetic overflow, valid JSON).
+  [[ "${!v}" =~ ^(0|[1-9][0-9]{0,5})$ ]] || fatal "$v must be a plain non-negative integer of at most six digits, no leading zeros, got '${!v}'"
 done
 (( JOBS >= 1 )) || fatal "JOBS must be at least 1"
 (( RESUME_ABOVE_GIB > PAUSE_BELOW_GIB )) || fatal "RESUME_ABOVE_GIB must be greater than PAUSE_BELOW_GIB"
@@ -123,12 +125,22 @@ mem_avail_kib() { awk '/^MemAvailable:/ {print $2}' /proc/meminfo; }
 gib() { awk -v k="$1" 'BEGIN { printf "%.1f", k / 1048576 }'; }
 
 # --- One heavy job at a time, host-wide ----------------------------------------
-# The lock file is world-writable so any user can take it. fd 9 stays open in the
-# children we start (gclient, ninja): the lock is held for as long as a heavy
-# process of this build lives, even if this script is killed with SIGKILL.
-old_umask="$(umask)"; umask 000
-exec 9>>"$LOCK_FILE"
-umask "$old_umask"
+# The lock file is created once (mode 0666, never overwritten, never through a
+# symlink) and then only ever opened READ-ONLY: flock works on a read-only fd, and
+# on a host with fs.protected_regular=2 a second user may not open another user's
+# file in a sticky directory for writing or creating, but may read it. fd 9 stays
+# open in the children we start (gclient, ninja): the lock is held for as long as
+# a heavy process of this build lives, even if this script is killed with SIGKILL.
+[[ ! -L "$LOCK_FILE" ]] || die "$LOCK_FILE is a symlink; refusing to use it as the build lock (set FAC_WEBRTC_LOCK)"
+if [[ ! -e "$LOCK_FILE" ]]; then
+  # set -C (noclobber) makes this an O_EXCL create: it cannot follow a symlink
+  # planted in the meantime. A lost race with another creator is fine.
+  ( umask 000; set -C; : >"$LOCK_FILE" ) 2>/dev/null || true
+fi
+[[ -f "$LOCK_FILE" && ! -L "$LOCK_FILE" ]] || die "$LOCK_FILE is not a regular file; set FAC_WEBRTC_LOCK to a path you can create"
+if ! { exec 9<"$LOCK_FILE"; } 2>/dev/null; then
+  die "cannot open the build lock $LOCK_FILE for reading (owner $(stat -c %U "$LOCK_FILE" 2>/dev/null), mode $(stat -c %a "$LOCK_FILE" 2>/dev/null)); set FAC_WEBRTC_LOCK to a path you can read"
+fi
 flock -n 9 || die "another build holds $LOCK_FILE; run one heavy job at a time"
 
 # --- Our own build session (ninja + compilers), and cleanup -----------------------
@@ -183,7 +195,14 @@ use_depot() {
   export GCLIENT_PY3=1
 }
 
-# The checkout is the pin, all of it: HEAD of src, and every dependency clean.
+# The checkout is the pin: HEAD of src, and every git dependency clean and at its
+# DEPS revision. Limits, stated plainly:
+#   * untracked files inside a dependency are not detected (--untracked-files=no:
+#     gclient leaves build products and generated files there);
+#   * GCS and CIPD dependencies (clang, the sysroot, gn, ...) are verified by the
+#     download tools when fetched, not re-checked here: `gclient revinfo -a` only
+#     repeats the DEPS entry for a GCS dependency and resolves the instance id of a
+#     CIPD one. It is recorded in the archive, not compared.
 ACTUAL_HEAD=""
 verify_checkout() {
   use_depot
@@ -284,27 +303,39 @@ build() {
   # cleanup trap therefore signal the whole SESSION (pkill -s), which is exactly
   # our build and nothing else on this shared host.
   log "ninja -C out/$TARGET webrtc ${EXTRA_TARGETS[*]} ${RUNTIME_TARGETS[*]} -j $JOBS (nice 10, ionice idle)"
-  (cd "$SRC" && exec setsid nice -n 10 ionice -c3 ninja -C "out/$TARGET" -j "$JOBS" webrtc "${EXTRA_TARGETS[@]}" "${RUNTIME_TARGETS[@]}") \
+  # The wrapper shell records its own pid, which setsid makes the session id
+  # whether setsid exec'd in place or forked (job control), then execs ninja.
+  # setsid -w keeps $pid alive for as long as ninja runs in both cases.
+  rm -f "$WORK/.ninja.sid"
+  # shellcheck disable=SC2016  # the single-quoted script is expanded by the inner bash
+  (cd "$SRC" && exec setsid -w bash -c 'echo "$$" >"$1"; shift; exec "$@"' _ "$WORK/.ninja.sid" \
+      nice -n 10 ionice -c3 ninja -C "out/$TARGET" -j "$JOBS" webrtc "${EXTRA_TARGETS[@]}" "${RUNTIME_TARGETS[@]}") \
     >>"$LOGS/ninja-$TARGET.log" 2>&1 &
-  local pid=$!
-  # setsid execs in place when it is not a group leader, so the pid is the session id.
-  if [[ "$(ps -o sid= -p "$pid" 2>/dev/null | tr -d ' ')" != "$pid" ]]; then
+  local pid=$! sid=""
+  for _ in $(seq 1 50); do
+    [[ -s "$WORK/.ninja.sid" ]] && { sid="$(<"$WORK/.ninja.sid")"; break; }
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if ! [[ "$sid" =~ ^[1-9][0-9]*$ ]] || [[ "$(ps -o sid= -p "$sid" 2>/dev/null | tr -d ' ')" != "$sid" ]]; then
+    # Stop whatever setsid started (by the pid we know; the session if we learned it).
+    [[ "$sid" =~ ^[1-9][0-9]*$ ]] && pkill -TERM -s "$sid" 2>/dev/null
     kill -TERM "$pid" 2>/dev/null || true
+    rm -f "$WORK/.ninja.sid"
     die "the build did not start as its own session leader; refusing to run without session control"
   fi
-  NINJA_SID="$pid"
-  echo "$pid" >"$WORK/.ninja.sid"
+  NINJA_SID="$sid"
   local paused=0 pause_count=0 min_avail=999999999 peak_rss_kib=0
   while kill -0 "$pid" 2>/dev/null; do
     local avail rss
     avail="$(mem_avail_kib)"
     # Resident memory of everything in the build's session (ninja + compilers).
-    rss="$(ps -e -o sid=,rss= 2>/dev/null | awk -v s="$pid" '$1 == s {t += $2} END {print t + 0}')"
+    rss="$(ps -e -o sid=,rss= 2>/dev/null | awk -v s="$NINJA_SID" '$1 == s {t += $2} END {print t + 0}')"
     (( avail < min_avail )) && min_avail="$avail"
     (( rss > peak_rss_kib )) && peak_rss_kib="$rss"
     printf '%s,%s,%s,%s\n' "$(date +%s)" "$avail" "$rss" "$paused" >>"$samples"
     if (( paused == 0 && avail < pause_kib )); then
-      log "WATCHDOG: only $(gib "$avail") GiB available (< $PAUSE_BELOW_GIB); stopping our build session $pid"
+      log "WATCHDOG: only $(gib "$avail") GiB available (< $PAUSE_BELOW_GIB); stopping our build session $NINJA_SID"
       session_signal STOP
       paused=1; pause_count=$(( pause_count + 1 ))
     elif (( paused == 1 && avail > resume_kib )); then
@@ -338,6 +369,13 @@ package() {
   [[ -f "$OUT/obj/libwebrtc.a" ]] || die "no libwebrtc.a; run the build stage first"
   diff -q <(sed "s/@TARGET_CPU@/$CPU/g" "$HERE/gn/linux-x64.gn") "$OUT/args.gn" >/dev/null \
     || die "$OUT/args.gn differs from gn/linux-x64.gn: the build is not what the archive would claim"
+  # The build output must be current for this checkout and these args: after a pin
+  # bump, a fetch without a build would otherwise package an old libwebrtc.a under
+  # the new commit's name. A dry run must have nothing to do.
+  local dry
+  dry="$(cd "$SRC" && ninja -C "out/$TARGET" -n webrtc "${EXTRA_TARGETS[@]}" "${RUNTIME_TARGETS[@]}" 2>&1 | tail -n 1)"
+  [[ "$dry" == "ninja: no work to do." ]] \
+    || die "the build is not up to date for this checkout (ninja -n says: $dry); run the build stage first"
   # A thin archive stores paths to object files; it is not relocatable.
   [[ "$(head -c 8 "$OUT/obj/libwebrtc.a")" == '!<arch>' ]] || die "libwebrtc.a is a thin archive"
 
@@ -422,13 +460,18 @@ package() {
   [[ -s "$stage_dir/licenses/LICENSE.md" ]] || die "no licences/LICENSE.md was generated"
   cp "$SRC/PATENTS" "$stage_dir/licenses/WEBRTC-PATENTS"
   # Every third-party directory that contributes an object to the archive has a section.
-  local lib missing=""
+  local libs lib missing="" n_libs=0
+  libs="$(cd "$SRC" && ninja -C "out/$TARGET" -t inputs webrtc "${EXTRA_TARGETS[@]}" "${RUNTIME_TARGETS[@]}" \
+            | grep '\.o$' | sed -nE 's#^obj/(.*/)?third_party/([^/]+)/.*#\2#p' | sort -u)" \
+    || die "could not list the objects of the archive (ninja -t inputs failed)"
   while IFS= read -r lib; do
+    [[ -n "$lib" ]] || continue
+    n_libs=$(( n_libs + 1 ))
     grep -qxF "# $lib" "$stage_dir/licenses/LICENSE.md" || missing="$missing $lib"
-  done < <( { cd "$SRC" &&
-              ninja -C "out/$TARGET" -t inputs webrtc "${EXTRA_TARGETS[@]}" "${RUNTIME_TARGETS[@]}" | grep '\.o$' \
-                | sed -nE 's#^obj/(.*/)?third_party/([^/]+)/.*#\2#p' | sort -u; } )
+  done <<<"$libs"
+  (( n_libs >= 10 )) || die "found only $n_libs third-party libraries among the archive's objects (expected 20 or so); refusing to trust the licence check"
   [[ -z "$missing" ]] || die "no licence section for third-party libraries with objects in the archive:$missing"
+  log "licences: $n_libs third-party libraries with objects in the archive, all have a section"
   grep -E '^# ' "$stage_dir/licenses/LICENSE.md" | sed 's/^# //' | sort -u >"$stage_dir/licenses/LIBRARIES.txt"
 
   local clang_ver tar_ver xz_ver extras_sha

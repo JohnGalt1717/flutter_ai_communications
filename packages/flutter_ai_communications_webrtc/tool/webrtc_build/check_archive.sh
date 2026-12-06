@@ -33,12 +33,14 @@ EXPECT_SHA=""
 DO_LINK=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --sha256) EXPECT_SHA="${2:?--sha256 needs a value}"; shift 2 ;;
+    --sha256) EXPECT_SHA="${2:?--sha256 needs a value}"; EXPECT_SHA="${EXPECT_SHA,,}"; shift 2 ;;
     --no-link) DO_LINK=0; shift ;;
     -h|--help) sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) ARCHIVE="$1"; shift ;;
+    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) [[ -z "$ARCHIVE" ]] || { echo "more than one archive given: $ARCHIVE and $1" >&2; exit 2; }; ARCHIVE="$1"; shift ;;
   esac
 done
+if [[ -n "$EXPECT_SHA" && ! "$EXPECT_SHA" =~ ^[0-9a-f]{64}$ ]]; then echo "--sha256 must be 64 hex digits" >&2; exit 2; fi
 [[ -f "$ARCHIVE" ]] || { echo "usage: check_archive.sh ARCHIVE.tar.xz [--sha256 HEX] [--no-link]" >&2; exit 2; }
 CXX="${CXX:-clang++}"
 LLD="${FAC_LLD:-$(command -v ld.lld || true)}"
@@ -89,14 +91,25 @@ check "args.gn (the only build change)" test -f "$ROOT/args.gn"
 if grep -E '/fake_|^obj/test/' "$ROOT/extra-objects.txt" >/dev/null 2>&1; then bad "extra-objects.txt lists test or fake objects"; else ok "extra-objects.txt lists no test or fake objects"; fi
 
 echo "== 2b. licences"
-if [[ -s "$ROOT/licenses/LICENSE.md" ]]; then
-  ok "licenses/LICENSE.md ($(wc -c <"$ROOT/licenses/LICENSE.md") bytes)"
-  for lib in webrtc abseil-cpp boringssl dav1d libaom libjpeg_turbo libsrtp libvpx libyuv opus perfetto pffft rnnoise libc++ libc++abi; do
-    if grep -qxF "# $lib" "$ROOT/licenses/LICENSE.md"; then ok "licence section: $lib"; else bad "no licence section for $lib (its objects are in libwebrtc.a)"; fi
+if [[ -s "$ROOT/licenses/LICENSE.md" && -s "$ROOT/licenses/LIBRARIES.txt" ]]; then
+  ok "licenses/LICENSE.md ($(wc -c <"$ROOT/licenses/LICENSE.md") bytes), licenses/LIBRARIES.txt ($(wc -l <"$ROOT/licenses/LIBRARIES.txt") libraries)"
+  # The shipped list drives the check: every library it names has a non-empty
+  # section. A floor of libraries whose objects are always in libwebrtc.a keeps a
+  # shrunken list from passing.
+  floor=(webrtc abseil-cpp boringssl dav1d libaom libjpeg_turbo libsrtp libvpx libyuv opus perfetto pffft rnnoise libc++ libc++abi)
+  for lib in "${floor[@]}"; do
+    grep -qxF "$lib" "$ROOT/licenses/LIBRARIES.txt" || bad "licenses/LIBRARIES.txt does not list $lib (its objects are in libwebrtc.a)"
   done
+  n_empty=0
+  while IFS= read -r lib; do
+    [[ -n "$lib" ]] || continue
+    body="$(awk -v h="# $lib" '$0 == h {on=1; next} /^# / {on=0} on' "$ROOT/licenses/LICENSE.md" | tr -d '[:space:]')"
+    if [[ -z "$body" ]]; then bad "licence section for $lib is empty or missing"; n_empty=$((n_empty+1)); fi
+  done <"$ROOT/licenses/LIBRARIES.txt"
+  if [[ "$n_empty" == 0 ]]; then ok "every library in LIBRARIES.txt has a non-empty licence section"; fi
   check "licenses/WEBRTC-PATENTS" test -s "$ROOT/licenses/WEBRTC-PATENTS"
 else
-  bad "licenses/LICENSE.md missing or empty"
+  bad "licenses/LICENSE.md or licenses/LIBRARIES.txt missing or empty"
 fi
 
 echo "== 3. headers for CreatePeerConnectionFactory with an AudioDeviceModule"
@@ -202,7 +215,11 @@ if grep -q 'std::__Cr::' "$WORKDIR/symbols.txt"; then ok "libc++ symbols are std
 for forbidden in 'OpenH264' 'WelsCreateSVCEncoder' 'H264EncoderImpl' 'H264DecoderImpl'; do
   if grep -q "$forbidden" "$WORKDIR/symbols.txt"; then bad "H.264 code present ($forbidden): decision F16 is VP8/VP9 only"; else ok "no $forbidden symbols (F16)"; fi
 done
-if grep -E 'webrtc::test::(Fake|ConfigurableFrameSize)|FakeVideo(En|De)coderFactory|ConfigurableFrameSizeEncoder' "$WORKDIR/symbols.txt" | head -n 3 | grep . >"$WORKDIR/fakes.txt"; then
+# grep -m stops after three matches and its exit status is not part of a pipe, so
+# a SIGPIPE cannot turn a hit into "ok".
+grep -m 3 -E 'webrtc::test::(Fake|ConfigurableFrameSize)|FakeVideo(En|De)coderFactory|ConfigurableFrameSizeEncoder' \
+  "$WORKDIR/symbols.txt" >"$WORKDIR/fakes.txt" || true
+if [[ -s "$WORKDIR/fakes.txt" ]]; then
   bad "test fakes are in the archive:"; sed 's/^/        /' "$WORKDIR/fakes.txt"
 else
   ok "no Fake* or ConfigurableFrameSize test symbols"

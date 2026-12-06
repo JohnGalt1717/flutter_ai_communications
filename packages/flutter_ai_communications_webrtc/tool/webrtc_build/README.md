@@ -23,17 +23,17 @@ FAC_LLD=/path/to/ld.lld packages/flutter_ai_communications_webrtc/tool/webrtc_bu
     /repos/webrtc-build/artifacts/fac-libwebrtc-m150.7871.6-r2-linux-x64.tar.xz
 ```
 
-Stages: `preflight`, `fetch` (depot_tools, the pinned checkout, gclient hooks), `gen`, `build`, `package`; `all` runs them in order. Options: `--jobs N`, `--work DIR`, `--resolve-latest` (prints the current head of the branch so a bump is a deliberate edit of `pin.env`). All numeric environment values must be non-negative integers; anything else is refused before the first file is written.
+Stages: `preflight`, `fetch` (depot_tools, the pinned checkout, gclient hooks), `gen`, `build`, `package`; `all` runs them in order. Options: `--jobs N`, `--work DIR`, `--resolve-latest` (prints the current head of the branch so a bump is a deliberate edit of `pin.env`). All numeric environment values must be plain integers (no leading zeros, at most six digits); anything else is refused before the first file is written.
 
 Everything lives under `FAC_WEBRTC_WORK` (default `/repos/webrtc-build`), **never inside the git worktree** (refused for every stage before anything is created). Build output is never committed.
 
 Guards the script enforces on a shared host:
 - **Preflight:** at least 16 GiB of memory available and 25 GiB of disk free on the volume (`free -g` and `df -h` are printed first). Tune with `FAC_WEBRTC_MIN_MEM_GIB` and `FAC_WEBRTC_MIN_DISK_GIB`.
-- **One heavy job at a time, host-wide:** a `flock` on `/tmp/fac-webrtc-build.lock` (`FAC_WEBRTC_LOCK`), whatever the work dir. The lock fd is inherited by gclient and ninja, so the lock is held while any heavy process of the build lives, even if the script itself is killed with SIGKILL.
+- **One heavy job at a time, host-wide:** a `flock` on `/tmp/fac-webrtc-build.lock` (`FAC_WEBRTC_LOCK`), whatever the work dir. The first run creates the file (mode 0666, create-only, never through a symlink; a symlink or a non-regular file is refused) and every run opens it **read-only**, because a second user cannot open another user's file in `/tmp` for writing on a host with `fs.protected_regular=2`, but can read it and lock it. The lock fd is inherited by gclient and ninja, so the lock is held while any heavy process of the build lives, even if the script itself is killed with SIGKILL.
 - **Limited load:** ninja runs `-j 10` by default under `nice -n 10 ionice -c3`.
-- **Memory watchdog:** while ninja runs, if `MemAvailable` falls below 8 GiB the script stops the build's **session** (`pkill -STOP -s <sid>`), and continues it once 11 GiB is available again. ninja puts every compiler in its own process group, so a process-group signal would stop ninja alone while the compilers kept running; the session id is the only handle that reaches all of them, and it matches nothing outside this build (never a name pattern). The session id is in `$WORK/.ninja.sid` while a build runs.
+- **Memory watchdog:** while ninja runs, if `MemAvailable` falls below 8 GiB the script stops the build's **session** (`pkill -STOP -s <sid>`), and continues it once 11 GiB is available again. ninja puts every compiler in its own process group, so a process-group signal would stop ninja alone while the compilers kept running; the session id is the only handle that reaches all of them, and it matches nothing outside this build (never a name pattern). The build's own shell records the session id in `$WORK/.ninja.sid` while a build runs (this works whether or not `setsid` had to fork).
 - **Cleanup:** on `EXIT`, `INT` or `TERM` (Ctrl-C, `kill`, a failed step) the script continues, then terminates, then (after 30 s) kills only that session, and removes the sid file; a paused build cannot be left stopped, and the lock is released. A SIGKILLed script cannot clean up: `pkill -CONT -s "$(cat $WORK/.ninja.sid)"` then `pkill -TERM -s ...`.
-- **The pin is re-checked** before the build and before packaging: `src` is at exactly `WEBRTC_COMMIT`, every dependency is clean (`gclient recurse git status`) and at its DEPS revision, and `out/linux-x64/args.gn` is `gn/linux-x64.gn`.
+- **The pin is re-checked** before the build and before packaging: `src` is at exactly `WEBRTC_COMMIT`, every dependency is clean (`gclient recurse git status`) and at its DEPS revision, and `out/linux-x64/args.gn` is `gn/linux-x64.gn`. **Packaging also needs a current build:** `ninja -n` over the build targets must print `ninja: no work to do.`, so a fetch after a pin bump cannot package an old `libwebrtc.a` under the new commit. Limits: untracked files inside a dependency are not detected (`--untracked-files=no`), and GCS and CIPD dependencies (clang, the sysroot, gn) are verified by their download tools when fetched, not re-checked afterwards.
 - It writes `logs/build-samples-<target>.csv` and `logs/build-metrics-<target>.txt` (wall time, peak build RSS, minimum available memory, number of pauses).
 
 Host tools needed: `git`, `curl`, `python3`, `tar`, `xz`, `sha256sum`, `flock`, `pkill`, `pgrep`, `realpath`. For `check_archive.sh`: `clang++`, `nm`, and **`ld.lld` 19 or newer** (on `PATH`, or `FAC_LLD=/path/to/ld.lld`; the build checkout has one under `src/third_party/llvm-build/Release+Asserts/bin/`). No `sudo`, no `install-build-deps.sh`: the compiler, linker tools and the Debian sysroot come from the checkout.
@@ -57,7 +57,7 @@ Fetching is `gclient sync` (git dependencies at the revisions DEPS names, and th
 | `src/resources` test data (GCS `chromium-webrtc-resources`), `test_fonts`, `instrumented_libs`, `clang-format` (GCS) | not used (`rtc_include_tests=false`) | the `.sha1` files in the tree and DEPS `sha256sum`/object names, checked by the download tools |
 | vpython environment (`.vpython3`) | helper scripts such as the licence generator | CIPD instance ids |
 
-`gclient revinfo -a` (the revision actually in each dependency, with the CIPD instance ids resolved) is saved into the archive as `gclient-revinfo.txt`.
+`gclient revinfo -a` is saved into the archive as `gclient-revinfo.txt`. It is a record, not a re-verification: for git dependencies it is the revision checked out; for CIPD dependencies the resolved instance id; for GCS dependencies (clang, rust-toolchain, ...) only the DEPS entry again (name, sha256 and size are in DEPS, checked at download time).
 
 ## What the archive holds
 
@@ -73,7 +73,7 @@ fac-libwebrtc-.../
   include-libcxx/            Chromium's libc++ and libc++abi headers and __config_site (std::__Cr)
   shim-compile-flags.txt     the defines, C++ flags and include dirs the shim must reuse
   args.gn                    the exact gn args (the only build change)
-  gclient-revinfo.txt        every dependency's actual revision / CIPD instance id
+  gclient-revinfo.txt        git dependencies: checked-out revision; CIPD: resolved instance id; GCS: the DEPS entry
   BUILD_INFO.txt             branch, actual commit and the pin, depot_tools commit, toolchain,
                              tar and xz versions, patches_applied=none
   licenses/LICENSE.md        upstream's tools_webrtc/libs/generate_licenses.py over the archive's
