@@ -469,15 +469,18 @@ final class _SessionPageState extends State<SessionPage> {
     try {
       await _echo?.dispose();
       _echo = null;
+      // Not awaited, like _stop and _joinMeeting: awaiting a subscription's
+      // cancel never completed under the widget-test fake-async clock, so the
+      // Session was never stopped and kept the old edge Format (#176).
       final sub = _webrtcSub;
       _webrtcSub = null;
-      await sub?.cancel();
+      unawaited(sub?.cancel());
       final screenSub = _webrtcScreenSub;
       _webrtcScreenSub = null;
-      await screenSub?.cancel();
+      unawaited(screenSub?.cancel());
       final surfaceSub = _screenSurfaceSub;
       _screenSurfaceSub = null;
-      await surfaceSub?.cancel();
+      unawaited(surfaceSub?.cancel());
       _webrtc?.detach();
       _webrtc = null;
       await _manager.cameraPreview?.stop();
