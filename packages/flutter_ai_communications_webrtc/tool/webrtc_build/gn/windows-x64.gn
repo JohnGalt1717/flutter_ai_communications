@@ -1,0 +1,35 @@
+# gn args for the Windows x64 libwebrtc build (A6a). NOT YET RUN.
+#
+# STUB for JamieAIWindows: written from the same decisions as gn/linux-x64.gn
+# and the spike (docs/spikes/desktop-webrtc-engine.md, section 5), but never
+# built. The task that runs it first must confirm every argument against
+# `gn args --list` of the pinned checkout and record what it changed here.
+# gn args only, never a patch (ADR-0036, F21).
+
+target_os = "win"
+# Substituted by build_windows.ps1: x64 or arm64.
+target_cpu = "@TARGET_CPU@"
+
+# Same flavour as Linux; see gn/linux-x64.gn for the reason of each.
+is_debug = false
+is_official_build = false
+is_component_build = false
+symbol_level = 0
+treat_warnings_as_errors = false
+rtc_include_tests = false
+rtc_build_examples = false
+rtc_build_tools = false
+rtc_enable_protobuf = false
+
+# VP8 and VP9 only (decision F16).
+rtc_use_h264 = false
+proprietary_codecs = false
+
+# The one difference from Linux. Chromium's libc++ would make the archive
+# std::__Cr and force the shim onto libc++ too. With false, the archive uses the
+# MSVC STL, which Flutter's own Windows toolchain compiles the shim with
+# (LiveKit's build_windows.cmd does the same).
+use_custom_libcxx = false
+
+# clang-cl from the checkout (Chromium's Windows toolchain), not MSVC cl.
+is_clang = true
