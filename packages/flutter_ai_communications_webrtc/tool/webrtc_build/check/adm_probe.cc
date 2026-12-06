@@ -136,6 +136,39 @@ int main() {
   Check(adm->StopPlayout() == 0, "Stop again");
   Check(transport.play_calls.load() > calls_before, "playout resumed");
 
+  // A ring short of a whole frame is not drained: a late producer's samples go
+  // out whole and in order, with no silence inside them.
+  {
+    {
+      std::lock_guard<std::mutex> lock(transport.mutex);
+      transport.recorded.clear();
+    }
+    const uint64_t underruns_before = counters.record_underrun_frames.load();
+    Check(adm->InitRecording() == 0 && adm->StartRecording() == 0,
+          "StartRecording for the short-ring case");
+    std::vector<int16_t> late(kFrame);  // one frame, written in two parts
+    for (size_t i = 0; i < late.size(); ++i)
+      late[i] = static_cast<int16_t>(1001 + i);
+    Check(send.Write(late.data(), 100) == 100, "ring accepts 100 of 160 samples");
+    SleepMs(60);
+    Check(send.Available() == 100, "a short ring is not drained");
+    Check(counters.record_underrun_frames.load() > underruns_before,
+          "the short ring sent counted silence frames");
+    Check(send.Write(late.data() + 100, kFrame - 100) == kFrame - 100,
+          "ring accepts the rest");
+    SleepMs(60);
+    Check(adm->StopRecording() == 0, "StopRecording after the short-ring case");
+    std::lock_guard<std::mutex> lock(transport.mutex);
+    size_t first = 0;
+    while (first < transport.recorded.size() && transport.recorded[first] == 0)
+      ++first;
+    bool whole = first % kFrame == 0 &&
+                 first + kFrame <= transport.recorded.size();
+    for (size_t i = 0; whole && i < kFrame; ++i)
+      whole = transport.recorded[first + i] == late[i];
+    Check(whole, "the late samples went out whole, in order, in one frame");
+  }
+
   // Nothing is delivered once the callback is unregistered.
   adm->RegisterAudioCallback(nullptr);
   const int record_calls = transport.record_calls.load();

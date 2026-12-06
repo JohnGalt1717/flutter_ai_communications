@@ -70,6 +70,18 @@ void main() {
       );
     }, skip: available ? false : 'fac_rtc is not built on this host');
 
+    test('refuses a ring shorter than two frames, on either side', () {
+      for (final (send, recv) in [(10, 0), (0, 19), (19, 100)]) {
+        expect(
+          () => FacRtcFactory.create(sendRingMs: send, recvRingMs: recv),
+          throwsA(isA<FacRtcException>().having((e) => e.code, 'code', 1)),
+          reason: 'send $send ms, recv $recv ms',
+        );
+      }
+      // Exactly two frames is accepted.
+      FacRtcFactory.create(sendRingMs: 20, recvRingMs: 20).dispose();
+    }, skip: available ? false : 'fac_rtc is not built on this host');
+
     test('a disposed factory refuses use and dispose is idempotent', () {
       final factory = FacRtcFactory.create()..dispose();
       factory.dispose();

@@ -3,8 +3,9 @@
 // A webrtc::AudioDeviceModule that opens NO device. It is the only audio device
 // of the factory fac_rtc creates:
 //   - its record thread drains the send ring (fed by Dart) into libwebrtc every
-//     10 ms, and sends a counted silence frame when the ring holds less than a
-//     frame, so the drain never stalls (the Mute rule);
+//     10 ms, and sends a counted, WHOLE silence frame when the ring holds less
+//     than a frame (leaving those samples in the ring), so the drain never
+//     stalls (the Mute rule);
 //   - its playout thread pulls libwebrtc's mix of every remote every 10 ms and
 //     stores it in the receive ring, which Dart reads.
 // Audio is mono PCM16 at one sample rate (the Meeting Format).
@@ -13,6 +14,7 @@
 #ifndef FAC_AUDIO_DEVICE_H_
 #define FAC_AUDIO_DEVICE_H_
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -51,6 +53,13 @@ class SampleRing {
     for (size_t i = 0; i < n; ++i) buffer_[(head + i) & mask_] = samples[i];
     head_.store(head + n, std::memory_order_release);
     return n;
+  }
+
+  // Samples stored and not yet read. Exact from the consumer thread; a lower
+  // bound seen from any other.
+  size_t Available() const {
+    return static_cast<size_t>(head_.load(std::memory_order_acquire) -
+                               tail_.load(std::memory_order_acquire));
   }
 
   // Moves up to `max` samples out and returns how many were there.
@@ -213,10 +222,13 @@ class LibraryAudioDevice
     std::vector<int16_t> frame(frame_samples_);
     auto next = Clock::now();
     while (!stop_record_) {
-      const size_t got = send_ring_->Read(frame.data(), frame_samples_);
-      if (got < frame_samples_) {
-        // Counted silence: the drain never stalls.
-        for (size_t i = got; i < frame_samples_; ++i) frame[i] = 0;
+      if (send_ring_->Available() >= frame_samples_) {
+        send_ring_->Read(frame.data(), frame_samples_);
+      } else {
+        // Counted silence: the drain never stalls. A short ring is left alone,
+        // not drained: its samples go out whole with the next frame, so a late
+        // producer gets no gap inside its speech.
+        std::fill(frame.begin(), frame.end(), 0);
         counters_->record_underrun_frames.fetch_add(1, std::memory_order_relaxed);
       }
       counters_->record_frames.fetch_add(1, std::memory_order_relaxed);

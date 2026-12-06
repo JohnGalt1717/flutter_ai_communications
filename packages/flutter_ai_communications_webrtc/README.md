@@ -54,7 +54,8 @@ hooks:
 
 Linux needs `clang` (19 or newer; checked with 21), **`ld.lld` 19 or newer**
 (Chromium's objects carry ELF CREL relocations that GNU ld and gold cannot
-read), `tar` and `xz`. The hook looks for lld in this order: the `lld` define
+read), `tar` and `xz`, and `nm` from binutils (the hook checks the exported
+symbols with it and fails the build if it is missing). The hook looks for lld in this order: the `lld` define
 (it must work, no fallback), `ld.lld` and `ld.lld-N` on the PATH, then
 `/usr/lib/llvm-N/bin/ld.lld`. On Ubuntu: `sudo apt install clang-19 lld-19`.
 The archive does not ship an lld; a machine that built libwebrtc has one in its

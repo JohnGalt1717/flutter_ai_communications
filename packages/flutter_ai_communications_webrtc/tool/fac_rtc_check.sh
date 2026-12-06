@@ -9,12 +9,15 @@
 #   1. nm -D: the library exports fac_rtc_* and nothing else (libc++abi's
 #      __cxa_*, operator new and the std::exception typeinfo must not leak).
 #   2. readelf: libstdc++ is not a dependency.
+#      Also: no audio processing module is linked in. libwebrtc's built-in one
+#      (AEC3, AGC, noise suppression) would process the Capture stream a second
+#      time (ADR-0036), so its strings must not be in the library.
 #   3. test/native/fac_rtc_smoke.c, built with LeakSanitizer, creates and
 #      destroys a factory 100 times: no leak report, no RSS growth.
 #   4. The same run under strace: no Pulse, ALSA or PipeWire file or socket is
 #      opened (the Library audio device module opens no device).
 #
-# Needs clang, nm, readelf; strace for step 4 (skipped with a notice if absent).
+# Needs clang, nm, readelf, grep; strace for step 4 (skipped with a notice if absent).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,6 +56,12 @@ if readelf -d "$LIB" | grep -E 'NEEDED.*(libstdc\+\+|libc\+\+)' >/dev/null; then
 else
   ok "no libstdc++ or libc++ dependency ($(readelf -d "$LIB" | grep -c NEEDED) NEEDED: $(readelf -d "$LIB" | sed -nE 's/.*Shared library: \[(.*)\]/\1/p' | tr '\n' ' '))"
 fi
+
+echo "== 2b. no audio processing module (the Capture stream is processed once)"
+for pattern in 'WebRTC-Aec3' 'AudioProcessingImpl' 'echo_canceller'; do
+  n="$(grep -a -c -- "$pattern" "$LIB" || true)"
+  if [[ "$n" == 0 ]]; then ok "no '$pattern' in the library"; else bad "'$pattern' found ($n lines): the built-in audio processing module is linked in"; fi
+done
 
 echo "== 3. smoke test under LeakSanitizer (100 factories)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fac-rtc-check.XXXXXX")"

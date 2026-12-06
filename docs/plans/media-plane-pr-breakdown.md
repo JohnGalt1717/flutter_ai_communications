@@ -313,10 +313,12 @@ Every PR follows the same conventions:
     - its record thread drains the A2 send ring into `RecordedDataIsAvailable`, with counted silence on underrun;
     - its playout thread pulls `NeedMorePlayData` (the mix of every remote) into the A2 receive ring;
     - it opens no device;
-    - the audio processing module is null, and every `AudioOptions` processing flag is off.
+    - there is no audio processing module (A6a phase 2 builds the factory from `PeerConnectionFactoryDependencies` with no audio processing builder; `CreatePeerConnectionFactory` with a null module installs the built-in one), and every `AudioOptions` processing flag is off (A6b).
   - The Pulse pump reads the receive ring in the same tick it writes, so the Speex reference is exactly what is played.
   - Meeting Format at the device rate, replacing the fixed 24 kHz for Media plane Sessions.
   - The shim is shared with A7 and B5.
+  - **A null audio device module must stay impossible.** The archive links libwebrtc's platform module (PulseAudio), which libwebrtc creates when the factory has no `adm`; the shim refuses to create a factory without its own module (A6a phase 2). A6b may rebuild the archive as r3 with `rtc_include_internal_audio_device=false` so that the platform module is not in the archive at all.
+  - **Turning the `fac_rtc` hook on by default** (A6a phase 2 ships it opt-in, `hooks.user_defines.flutter_ai_communications_webrtc.fac_rtc`) means every Linux app build of a host needs clang 19 or newer, `ld.lld` 19 or newer, `nm` and network access to the release asset, or the `libwebrtc_archive` define pointing at a local copy. Do that in the PR where Dart code first needs `fac_rtc`, and tell hosts in its CHANGELOG entry.
 - **Packages:** `_webrtc` (common C++, linux), `_linux`.
 - **Platform:** Linux.
 - **Tests:**

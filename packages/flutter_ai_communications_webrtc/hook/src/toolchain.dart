@@ -165,9 +165,14 @@ Future<void> verifyOnlyFacRtcExported(File library) async {
   try {
     result = await Process.run('nm', ['-D', '--defined-only', library.path]);
   } on ProcessException {
-    // The tests and CI run the same check with nm; a host without binutils
-    // can still build.
-    return;
+    // The export check is what keeps libc++abi's global symbols from
+    // interposing the host's libstdc++. A build that cannot run it is not
+    // trusted: fail instead of shipping an unchecked library.
+    throw FacRtcHookException(
+      'The exported symbols of ${library.path} cannot be checked: `nm` '
+      '(binutils) is not on the PATH. Install it (Ubuntu: sudo apt install '
+      'binutils).',
+    );
   }
   if (result.exitCode != 0) {
     throw FacRtcHookException(

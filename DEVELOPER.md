@@ -111,7 +111,7 @@ The WebRTC Transport plugin's Native Assets hook builds a small C++ shim,
 `fac_rtc`, against the library's own unmodified libwebrtc archive (ADR-0036).
 It is off by default. To build and check it on a Linux x64 machine:
 
-1. Install `clang` (19+), `ld.lld` 19+, `tar`, `xz`, `strace` (Ubuntu:
+1. Install `clang` (19+), `ld.lld` 19+, `tar`, `xz`, `nm` (binutils), `strace` (Ubuntu:
    `sudo apt install clang-19 libclang-rt-19-dev lld-19 strace xz-utils`). No
    lld on the PATH? Set the `lld` define below to the one in the libwebrtc build
    checkout (`/repos/webrtc-build/checkout/src/third_party/llvm-build/Release+Asserts/bin/ld.lld`
@@ -137,7 +137,7 @@ It is off by default. To build and check it on a Linux x64 machine:
    `libfac_rtc.so`; without `FAC_RTC_REQUIRE=1` the native tests skip when the
    library is not built).
 4. `tool/fac_rtc_check.sh` runs `nm -D` (only `fac_rtc_*` exported), checks that
-   libstdc++ is not a dependency, runs a C smoke test under LeakSanitizer
+   libstdc++ is not a dependency, that no audio processing module (AEC3) is linked in, runs a C smoke test under LeakSanitizer
    (create and destroy 100 factories) and under `strace` (no Pulse, ALSA or
    PipeWire file or socket). `tool/webrtc_build/check_archive.sh ARCHIVE
    --sha256 HEX` checks the archive itself and runs the Library audio device

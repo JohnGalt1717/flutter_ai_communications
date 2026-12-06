@@ -6,12 +6,16 @@
 
 #include <cstring>
 #include <memory>
+#include <utility>
 
 #include "api/audio_codecs/builtin_audio_decoder_factory.h"
 #include "api/audio_codecs/builtin_audio_encoder_factory.h"
-#include "api/create_peerconnection_factory.h"
+#include "api/create_modular_peer_connection_factory.h"
+#include "api/enable_media.h"
+#include "api/environment/environment_factory.h"
 #include "api/make_ref_counted.h"
 #include "api/peer_connection_interface.h"
+#include "api/rtc_event_log/rtc_event_log_factory.h"
 #include "api/scoped_refptr.h"
 #include "api/video_codecs/builtin_video_decoder_factory.h"
 #include "api/video_codecs/builtin_video_encoder_factory.h"
@@ -29,6 +33,9 @@ constexpr uint32_t kDefaultRingMs = 1000;
 constexpr uint32_t kMinSampleRateHz = 8000;
 constexpr uint32_t kMaxSampleRateHz = 96000;
 constexpr uint32_t kMaxRingMs = 60000;
+// A ring holds at least two 10 ms frames: with one, a producer that is a
+// moment late would always find the ring short.
+constexpr uint32_t kMinRingMs = 20;
 
 }  // namespace
 
@@ -78,7 +85,8 @@ FAC_RTC_API int32_t fac_rtc_factory_create(const fac_rtc_factory_options* option
     if (options->recv_ring_ms != 0) recv_ring_ms = options->recv_ring_ms;
   }
   if (sample_rate_hz < kMinSampleRateHz || sample_rate_hz > kMaxSampleRateHz ||
-      sample_rate_hz % 100 != 0 || send_ring_ms > kMaxRingMs ||
+      sample_rate_hz % 100 != 0 || send_ring_ms < kMinRingMs ||
+      send_ring_ms > kMaxRingMs || recv_ring_ms < kMinRingMs ||
       recv_ring_ms > kMaxRingMs) {
     return FAC_RTC_ERR_INVALID_ARGUMENT;
   }
@@ -101,16 +109,37 @@ FAC_RTC_API int32_t fac_rtc_factory_create(const fac_rtc_factory_options* option
       &factory->send_ring, &factory->recv_ring, &factory->counters,
       sample_rate_hz);
 
-  // The audio processing module is null (ADR-0036): the Capture stream is
-  // already processed by the Session, so libwebrtc must not process it again.
-  factory->pc_factory = webrtc::CreatePeerConnectionFactory(
-      factory->network_thread.get(), factory->worker_thread.get(),
-      factory->signaling_thread.get(), factory->audio_device,
-      webrtc::CreateBuiltinAudioEncoderFactory(),
-      webrtc::CreateBuiltinAudioDecoderFactory(),
-      webrtc::CreateBuiltinVideoEncoderFactory(),
-      webrtc::CreateBuiltinVideoDecoderFactory(),
-      /*audio_mixer=*/nullptr, /*audio_processing=*/nullptr);
+  // The factory is built from PeerConnectionFactoryDependencies, not with
+  // CreatePeerConnectionFactory(): that helper installs the built-in audio
+  // processing module (echo cancellation, AGC, noise suppression) when it is
+  // given none, and the Capture stream the Session already processed would be
+  // processed a second time (ADR-0036). Here `audio_processing_builder` is
+  // left unset, so the voice engine has no audio processing module and the
+  // linker keeps the built-in one (AEC3 and the rest) out of libfac_rtc.so;
+  // tool/fac_rtc_check.sh fails if its strings ever appear. Turning off every
+  // AudioOptions processing flag is A6b.
+  webrtc::PeerConnectionFactoryDependencies deps;
+  deps.network_thread = factory->network_thread.get();
+  deps.worker_thread = factory->worker_thread.get();
+  deps.signaling_thread = factory->signaling_thread.get();
+  deps.socket_factory = factory->network_thread->socketserver();
+  deps.env = webrtc::CreateEnvironment();
+  deps.event_log_factory = std::make_unique<webrtc::RtcEventLogFactory>();
+  // The Library audio device module is the only audio device. The archive also
+  // contains libwebrtc's platform module (PulseAudio), which libwebrtc creates
+  // when `adm` is null: never let that happen.
+  deps.adm = factory->audio_device;
+  if (deps.adm == nullptr) {
+    fac_rtc_factory_destroy(factory.release());
+    return FAC_RTC_ERR_FACTORY_FAILED;
+  }
+  deps.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
+  deps.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
+  deps.video_encoder_factory = webrtc::CreateBuiltinVideoEncoderFactory();
+  deps.video_decoder_factory = webrtc::CreateBuiltinVideoDecoderFactory();
+  webrtc::EnableMedia(deps);
+  factory->pc_factory =
+      webrtc::CreateModularPeerConnectionFactory(std::move(deps));
   if (!factory->pc_factory) {
     // ~fac_rtc_factory is not enough: threads must be stopped after the
     // references that may use them are gone.

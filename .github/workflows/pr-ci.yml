@@ -127,6 +127,8 @@ jobs:
     name: fac_rtc shim (Linux x64, pinned libwebrtc)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     env:
       # Keep in step with hook/src/libwebrtc_pin.dart.
       LIBWEBRTC_SHA256: eb7f30ad98e3beb961721e67257d934161d6a574795c108bc005527e9b5956be
@@ -191,7 +193,7 @@ jobs:
           FAC_RTC_REQUIRE: '1'
         run: flutter test test/native
 
-      - name: Exports, dependencies, leaks (LeakSanitizer), no audio device (strace)
+      - name: Exports, no audio processing module, leaks (LeakSanitizer), no audio device (strace)
         run: packages/flutter_ai_communications_webrtc/tool/fac_rtc_check.sh
 
       - name: Archive check and Library audio device module probe

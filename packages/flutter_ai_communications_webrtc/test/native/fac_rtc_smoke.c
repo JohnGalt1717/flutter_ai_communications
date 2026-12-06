@@ -37,6 +37,20 @@ int main(void) {
       none != NULL) {
     return 3;
   }
+  // A ring under two frames (20 ms) is refused, on either side.
+  memset(&bad, 0, sizeof(bad));
+  bad.struct_size = sizeof(bad);
+  bad.send_ring_ms = 10;
+  none = (fac_rtc_factory*)1;
+  if (fac_rtc_factory_create(&bad, &none) != FAC_RTC_ERR_INVALID_ARGUMENT ||
+      none != NULL) {
+    return 9;
+  }
+  bad.send_ring_ms = 0;
+  bad.recv_ring_ms = 19;
+  if (fac_rtc_factory_create(&bad, &none) != FAC_RTC_ERR_INVALID_ARGUMENT) {
+    return 10;
+  }
   fac_rtc_factory_destroy(NULL);  // a no-op
 
   for (int i = 0; i < 10; i++) {  // warm-up: process-wide libwebrtc state

@@ -12,8 +12,10 @@
 // Signals and stats are A6b.
 //
 // Threading: every function may be called from any thread, except that each
-// ring has ONE producer and ONE consumer (see below). A factory must not be used
-// after fac_rtc_factory_destroy returns.
+// ring has ONE producer and ONE consumer (see below), and that
+// fac_rtc_factory_destroy must not run concurrently with ANY other call on the
+// same factory (the caller stops its pump and its stats reader first). A factory
+// must not be used after fac_rtc_factory_destroy returns.
 #ifndef FAC_RTC_H_
 #define FAC_RTC_H_
 
@@ -46,9 +48,12 @@ typedef struct fac_rtc_factory_options {
   // 8000 to 96000 (so 10 ms is a whole number of samples). Default 48000.
   // The format is mono PCM16: stereo (Music mode) is a later ABI version.
   uint32_t sample_rate_hz;
-  // Capacity of the send ring, in milliseconds of audio. Default 1000.
+  // Capacity of the send ring, in milliseconds of audio. Default 1000. At
+  // least 20 (two frames) and at most 60000, otherwise
+  // FAC_RTC_ERR_INVALID_ARGUMENT. The ring rounds up to a power of two samples.
   uint32_t send_ring_ms;
-  // Capacity of the receive ring, in milliseconds of audio. Default 1000.
+  // Capacity of the receive ring, in milliseconds of audio. Default 1000. Same
+  // limits.
   uint32_t recv_ring_ms;
 } fac_rtc_factory_options;
 
@@ -65,8 +70,9 @@ typedef struct fac_rtc_audio_stats {
   // Frames handed to libwebrtc by the record thread.
   uint64_t record_frames;
   // Of those, frames that were silence because the send ring held less than a
-  // frame (a counted underrun: the drain never stalls, so remote VAD sees no
-  // gap).
+  // WHOLE frame (a counted underrun: the drain never stalls, so remote VAD sees
+  // no gap). A short ring is not drained: its samples stay for the next frame,
+  // so a late producer gets no silence inside its speech.
   uint64_t record_underrun_frames;
   // Samples fac_rtc_send_ring_write could not store because the ring was full.
   uint64_t send_dropped_samples;
@@ -85,8 +91,11 @@ FAC_RTC_API int32_t fac_rtc_abi_version(void);
 FAC_RTC_API const char* fac_rtc_libwebrtc_version(void);
 
 // Creates a PeerConnection factory with the Library audio device module as its
-// only audio device and a null audio processing module. `options` may be NULL
-// for the defaults. On FAC_RTC_OK, *out_factory owns three libwebrtc threads;
+// only audio device and NO audio processing module: the factory is built from
+// PeerConnectionFactoryDependencies with no audio processing builder, so
+// libwebrtc runs no echo cancellation, AGC or noise suppression on the Capture
+// stream (the Session already processed it). `options` may be NULL for the
+// defaults. On FAC_RTC_OK, *out_factory owns three libwebrtc threads;
 // release it with fac_rtc_factory_destroy.
 FAC_RTC_API int32_t fac_rtc_factory_create(const fac_rtc_factory_options* options,
                                            fac_rtc_factory** out_factory);

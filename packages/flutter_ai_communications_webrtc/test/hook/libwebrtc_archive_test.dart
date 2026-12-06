@@ -4,8 +4,8 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -183,34 +183,24 @@ void main() {
   });
 
   group('a download', () {
-    late HttpServer server;
-    late Uint8List served;
-    late int status;
-
-    setUp(() async {
-      status = 200;
-      served = Uint8List(0);
-      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      server.listen((request) {
-        request.response.statusCode = status;
-        request.response.add(served);
-        request.response.close();
-      });
-    });
-    tearDown(() => server.close(force: true));
-
-    Uri url() => Uri.parse('http://127.0.0.1:${server.port}/$_name.tar.xz');
+    // A fake downloader stands in for the network: it writes [bytes] to the
+    // destination, or throws.
+    ArchiveDownloader writing(List<int> bytes) =>
+        (pin, destination, logger) async {
+          await destination.parent.create(recursive: true);
+          await destination.writeAsBytes(bytes);
+        };
 
     test('is verified, extracted and kept for the next run', () async {
       final archive = await _makeArchive(tmp);
-      served = archive.readAsBytesSync();
-      final pin = _pinFor(archive, url: url());
+      final pin = _pinFor(archive);
       final cache = Directory('${tmp.path}/cache');
 
       final result = await ensureLibwebrtcArchive(
         pin: pin,
         cacheDir: cache,
         logger: logger,
+        downloader: writing(archive.readAsBytesSync()),
       );
       expect(File.fromUri(result.archiveFile).existsSync(), isTrue);
       expect(
@@ -221,15 +211,18 @@ void main() {
 
     test('of other bytes fails, is deleted and nothing is extracted', () async {
       final archive = await _makeArchive(tmp);
-      final pin = _pinFor(archive, url: url());
+      final pin = _pinFor(archive);
       // Same length, other content: only the sha256 can tell.
-      served = Uint8List.fromList(
-        List<int>.generate(archive.lengthSync(), (i) => i & 0xff),
-      );
+      final other = List<int>.generate(archive.lengthSync(), (i) => i & 0xff);
       final cache = Directory('${tmp.path}/cache');
 
       await expectLater(
-        ensureLibwebrtcArchive(pin: pin, cacheDir: cache, logger: logger),
+        ensureLibwebrtcArchive(
+          pin: pin,
+          cacheDir: cache,
+          logger: logger,
+          downloader: writing(other),
+        ),
         throwsA(isA<ArchiveVerificationException>()),
       );
       expect(
@@ -239,52 +232,133 @@ void main() {
       expect(Directory('${cache.path}/${pin.name}').existsSync(), isFalse);
     }, skip: Platform.isWindows ? 'needs tar and xz' : false);
 
-    test('longer than the pinned size is aborted', () async {
+    test('that fails leaves nothing behind', () async {
       final archive = await _makeArchive(tmp);
-      final pin = _pinFor(archive, url: url());
-      served = Uint8List(archive.lengthSync() + 4096);
+      final pin = _pinFor(archive);
+      final cache = Directory('${tmp.path}/cache');
       await expectLater(
         ensureLibwebrtcArchive(
           pin: pin,
-          cacheDir: Directory('${tmp.path}/cache'),
+          cacheDir: cache,
           logger: logger,
+          downloader: (pin, destination, logger) async =>
+              throw FacRtcHookException('offline'),
+        ),
+        throwsA(isA<FacRtcHookException>()),
+      );
+      expect(Directory('${cache.path}/${pin.name}').existsSync(), isFalse);
+    }, skip: Platform.isWindows ? 'needs tar and xz' : false);
+
+    test(
+      'over a url that is not https is refused before any request',
+      () async {
+        final archive = await _makeArchive(tmp);
+        for (final url in ['http://example.invalid/a.tar.xz', 'file:///a']) {
+          await expectLater(
+            ensureLibwebrtcArchive(
+              pin: _pinFor(archive, url: Uri.parse(url)),
+              cacheDir: Directory('${tmp.path}/cache'),
+              logger: logger,
+            ),
+            throwsA(isA<FacRtcHookException>()),
+            reason: url,
+          );
+        }
+      },
+      skip: Platform.isWindows ? 'needs tar and xz' : false,
+    );
+  });
+
+  group('the download helpers', () {
+    test('requireHttps accepts https and refuses everything else', () {
+      expect(requireHttps(Uri.parse('https://a.example/x')).scheme, 'https');
+      for (final url in [
+        'http://a.example/x',
+        'ftp://a.example/x',
+        'file:///x',
+      ]) {
+        expect(
+          () => requireHttps(Uri.parse(url)),
+          throwsA(isA<FacRtcHookException>()),
+          reason: url,
+        );
+      }
+    });
+
+    test('a redirect is followed over https, absolute or relative', () {
+      final from = Uri.parse('https://github.com/o/r/releases/download/t/a');
+      expect(
+        resolveRedirect(from, 'https://objects.example/blob?x=1').host,
+        'objects.example',
+      );
+      expect(
+        resolveRedirect(from, '/other/path').toString(),
+        'https://github.com/other/path',
+      );
+    });
+
+    test('a redirect to http, or without a Location, is refused', () {
+      final from = Uri.parse('https://github.com/a');
+      expect(
+        () => resolveRedirect(from, 'http://objects.example/blob'),
+        throwsA(isA<FacRtcHookException>()),
+      );
+      expect(
+        () => resolveRedirect(from, '//objects.example/blob').scheme,
+        returnsNormally,
+      );
+      for (final location in [null, '']) {
+        expect(
+          () => resolveRedirect(from, location),
+          throwsA(isA<FacRtcHookException>()),
+        );
+      }
+    });
+
+    test('copyLimited copies up to the limit and aborts past it', () async {
+      final out = <int>[];
+      final sink = _ListSink(out);
+      final n = await copyLimited(
+        Stream.fromIterable([
+          [1, 2, 3],
+          [4, 5],
+        ]),
+        sink,
+        5,
+      );
+      expect(n, 5);
+      expect(out, [1, 2, 3, 4, 5]);
+
+      final over = <int>[];
+      await expectLater(
+        copyLimited(
+          Stream.fromIterable([
+            [1, 2, 3],
+            [4, 5, 6],
+          ]),
+          _ListSink(over),
+          5,
         ),
         throwsA(isA<ArchiveVerificationException>()),
       );
-    }, skip: Platform.isWindows ? 'needs tar and xz' : false);
-
-    test('answered with an HTTP error fails', () async {
-      final archive = await _makeArchive(tmp);
-      status = 404;
-      await expectLater(
-        ensureLibwebrtcArchive(
-          pin: _pinFor(archive, url: url()),
-          cacheDir: Directory('${tmp.path}/cache'),
-          logger: logger,
-        ),
-        throwsA(
-          isA<FacRtcHookException>().having(
-            (e) => e.message,
-            'message',
-            contains('404'),
-          ),
-        ),
-      );
-    }, skip: Platform.isWindows ? 'needs tar and xz' : false);
+      // The chunk that crossed the limit was never written.
+      expect(over, [1, 2, 3]);
+    });
   });
+}
 
-  test('a plain http url that is not loopback is refused', () async {
-    final archive = await _makeArchive(tmp);
-    await expectLater(
-      ensureLibwebrtcArchive(
-        pin: _pinFor(
-          archive,
-          url: Uri.parse('http://example.invalid/a.tar.xz'),
-        ),
-        cacheDir: Directory('${tmp.path}/cache'),
-        logger: logger,
-      ),
-      throwsA(isA<FacRtcHookException>()),
-    );
-  }, skip: Platform.isWindows ? 'needs tar and xz' : false);
+class _ListSink implements StreamSink<List<int>> {
+  _ListSink(this.out);
+  final List<int> out;
+
+  @override
+  void add(List<int> data) => out.addAll(data);
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) {}
+  @override
+  Future<void> addStream(Stream<List<int>> stream) => stream.forEach(add);
+  @override
+  Future<void> close() async {}
+  @override
+  Future<void> get done async {}
 }
