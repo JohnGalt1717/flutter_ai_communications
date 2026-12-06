@@ -226,7 +226,7 @@ Every PR follows the same conventions:
   - A post-mix copy of Session playback written to the Debug harness directory, through `ext.fac.playbackTap` (start, stop, file name).
   - Silent render (no speaker).
   - On Apple, a tap on the main mixer. On Android, a copy of each AudioTrack write. On desktop, the Dart pump. On web, the worklet or a stream source.
-- **Packages:** `flutter_ai_communications/lib/src/debug/`, `_platform_interface`, the six platform packages.
+- **Packages:** `flutter_ai_communications/lib/src/debug/`, `_platform_interface`, the six platform packages. Each platform package that needs debug code gets its own debug-only folder and debug entry (F22); the first one also generalises the guard's folder check.
 - **Platform:** all six.
 - **Tests:**
   - `tone_1k_24k_mono.wav` through `session.play` matches the tap file. It is byte-equal on the desktop pump and has correlation ≥ 0.98 on Apple and Android.
@@ -437,7 +437,7 @@ Every PR follows the same conventions:
   - Frames come from Y4M in the Debug harness directory or from a counter pattern.
   - The screen source runs no picker and no permission.
   - `ext.fac.injectVideo` and `ext.fac.injectScreen`, plus markers.
-- **Packages:** `flutter_ai_communications/lib/src/debug/`, the six platform packages.
+- **Packages:** `flutter_ai_communications/lib/src/debug/`, the six platform packages, each with its own debug-only folder and debug entry under the same guard and marker list (F22).
 - **Platform:** all six.
 - **Tests:**
   - With `counter_720p30.y4m`, the Session Video surface and a Still decode the counter: fps within ±10% of 30, and no repeated counter beyond the Native Video Format's cadence.
@@ -581,11 +581,11 @@ Some PRs can run in parallel:
 | F19 | AGENTS.md non-negotiable: "Transport, visualizer, and VOD see the same bytes". The Meeting Format and the AI tap are two Formats, and the Device-audio Peer link bypasses the stream | This PR rewords it to "the same frames, each at its edge Format with at most one Conversion path (ADR-0003 as amended by ADR-0036); the Windows Device-audio Peer link is the stated exception". **Resolved (2026-12-05):** James accepted the wording (AGENTS.md carries it) |
 | F20 | ADR-0008: the Transport receives "the declared edge Format". A Media plane Session has two capture edge Formats: the capture Format and the Meeting Format | ADR-0008 is amended by ADR-0036: both are declared edges, and each gets one Conversion path, with no exception (F5 resolved) |
 | F21 | James's rule: no libwebrtc patch or upstream change unless it fixes a libwebrtc bug, with his approval | A8 is withdrawn. A6a builds unmodified libwebrtc on James's own hosts, and third-party patched archives (including LiveKit's) are development-only unless James approves one as a new decision |
-| F22 | AGENTS.md (Non-negotiables) says the Debug harness is "one folder (`packages/flutter_ai_communications/lib/src/debug/`)". A3 and B2 put debug code in the six platform packages too (native frame entry, Playback tap), and ADR-0036 says "one debug folder" | **Proposed, needs James's decision:** one debug-only folder per package, each exported only through that package's debug entry, all covered by the same `tool/debug_harness_guard.dart` marker list and release scan. AGENTS.md's bullet would be reworded to match. AGENTS.md is not edited in this PR |
+| F22 | AGENTS.md (Non-negotiables) says the Debug harness is "one folder (`packages/flutter_ai_communications/lib/src/debug/`)". A3 and B2 put debug code in the six platform packages too (native frame entry, Playback tap), and ADR-0036 says "one debug folder" | **Resolved (James, 2026-12-06).** One debug-only folder per package that needs one, each exported only through that package's debug entry, imported only by the example, all covered by the same `tool/debug_harness_guard.dart`, marker list and release and profile scan, with one guarded host `install` call. AGENTS.md's bullet and ADR-0035 are reworded to match. The guard's folder check is generalised in the first PR that adds a non-core debug folder (A3 or B2) |
 
 ## 8. Decisions for James
 
-Nine are resolved (James, 2026-12-05), C3 is deferred, and **F22 is open**: it needs James's decision (see the F22 row in section 7).
+Ten are resolved (James, 2026-12-05 and 2026-12-06) and C3 is deferred. Nothing is open.
 
 1. **F7: resolved.** A macOS mismatched Pair being half-duplex in meetings (ADR-0033) is acceptable for now. C4 stays a follow-on.
 2. **F14: resolved.** Every remote counts as human for Duck by default, and TruCom marks AI participants.
@@ -597,3 +597,4 @@ Nine are resolved (James, 2026-12-05), C3 is deferred, and **F22 is open**: it n
 8. **F19: resolved.** The reworded AGENTS.md one-capture-stream non-negotiable is accepted.
 9. **F16: resolved.** VP8 and VP9 only on Windows and Linux, no H.264. Revisit only if interop demands it.
 10. **F17: resolved.** Keep flutter_webrtc for the mobile binaries for now.
+11. **F22: resolved (2026-12-06).** One debug-only folder per package that needs one, under one guard, one marker list and one `install` call. See the F22 row in section 7.

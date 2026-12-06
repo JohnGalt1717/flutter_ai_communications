@@ -1,6 +1,6 @@
 # The library owns the WebRTC media plane; the host owns signaling
 
-Status: accepted (James, 2026-12-05), with one open item: F22, the Debug harness folder rule across packages (see *Decisions recorded*).
+Status: accepted (James, 2026-12-05; F22 decided 2026-12-06). Nothing is open.
 - Supersedes ADR-0018.
 - Amends ADR-0003, ADR-0008, ADR-0028 and ADR-0030.
 - Retires ADR-0032 once library video reaches the wire.
@@ -142,7 +142,7 @@ Only switching real devices and listening on real devices stay human.
 
 Every debug source follows ADR-0035 (PR1, #168, merged as #178; ADR-0035 MUST 21). The rule:
 - it is compiled only under `kDebugMode`;
-- it lives in one debug folder (F22 is open on how that reads across the platform packages);
+- it lives in one debug-only folder per package that needs one, each exported only through that package's own debug entry (F22; ADR-0035 is amended);
 - it is reached through one guarded host call;
 - the release-AOT marker guard proves it is absent from release builds.
 
@@ -197,7 +197,7 @@ Every debug source follows ADR-0035 (PR1, #168, merged as #178; ADR-0035 MUST 21
 
 ## Decisions recorded
 
-James decided these on 2026-12-05. They are in the plan's section 8. Nine are resolved, C3 is deferred, and F22 is open:
+James decided these on 2026-12-05. They are in the plan's section 8. Ten are resolved and C3 is deferred:
 - **Build.** No cloud or paid large runner. Unmodified libwebrtc is built on James's own hosts by a script, and the artifacts go on a FAC release. If that is infeasible, stop and ask James (the LiveKit Rust crate is an option only if he approves it as a new decision). The plan's A6a does not start until the orchestrator says go.
 - **No upstream libwebrtc change** unless it fixes a genuine libwebrtc bug, and then only with explicit approval.
 - **F5.** The native-rate resampler moves from C2 into phase A (A2), so the AI tap never has two converters. The exception is removed.
@@ -208,4 +208,4 @@ James decided these on 2026-12-05. They are in the plan's section 8. Nine are re
 - **F17.** flutter_webrtc stays for the Apple and Android binaries for now.
 - **AGENTS.md.** The reworded one-capture-stream non-negotiable is accepted.
 - **Windows.** The head is JamieAIWindows. C1 comes after the audio phase and uses AEC3 from the shipped binary.
-- **F22 (open, needs James's decision).** AGENTS.md says the Debug harness is one folder (`lib/src/debug/`), but the plan puts debug code in six platform packages. The proposal is in the plan's F22 row.
+- **F22 (James, 2026-12-06).** The Debug harness keeps its rules, but gets one debug-only folder per package that needs one, because the injected camera and screen sources and the synthetic endpoint events need native and Dart debug code in several packages. Each folder is exported only through that package's own debug entry and imported only by the example. All are covered by the same `tool/debug_harness_guard.dart`, marker list and release and profile scan, and the host still makes one guarded `install` call. AGENTS.md and ADR-0035 are amended. The guard's folder check is generalised when the first non-core debug folder lands, as part of that PR.
