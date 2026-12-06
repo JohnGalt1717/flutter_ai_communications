@@ -1,6 +1,6 @@
 # The library owns the WebRTC media plane; the host owns signaling
 
-Status: accepted (James, 2026-12-05). Every item that was open is resolved (see *Decisions recorded*).
+Status: accepted (James, 2026-12-05), with one open item: F22, the Debug harness folder rule across packages (see *Decisions recorded*).
 - Supersedes ADR-0018.
 - Amends ADR-0003, ADR-0008, ADR-0028 and ADR-0030.
 - Retires ADR-0032 once library video reaches the wire.
@@ -68,7 +68,7 @@ The Session still has no PeerConnection or MediaStream types. The Peer link live
 - **Moving the processing native.** The native-rate resampler is in the C core from phase A (A2). A later PR (C2) moves Mute, the floor, the gate and Duck into the same core. That removes the Dart round trip, about 20–40 ms, and is required before Music mode.
 - **WebRTC's own audio processing is off on every path that sends the Capture stream,** because the Capture stream is already processed. Otherwise AEC3 would run a second time on audio the platform already cancelled.
   - On the Windows and Linux engine, the audio processing module is null.
-  - The one exception is the Device-audio Peer link (Windows staging), where AEC3 is the only echo canceller.
+  - During Windows staging only, the Device-audio Peer link uses the default APM (AEC3); it is not a Capture-stream path.
 - **Far-end audio plays through Session playback, beside AI voice.** WebRTC decodes it, and the plugin mixes it into the Session's output:
 
   | Platform | How Far-end audio reaches Session playback |
@@ -87,7 +87,7 @@ The Session still has no PeerConnection or MediaStream types. The Peer link live
   - Duck is a Session setting, on by default. It is carried in Session settings, not in the Transport plugin.
   - Duck is a gain on the AI voice input of the native mix, so AI voice that is already queued ducks too.
   - Whether the AI backend also treats remote speech as an interruption is the host's protocol, not the library's.
-- **ADR-0033 is unchanged.** An open Echo path still applies the Render gate while Noise cancelling is on, and Far-end audio counts as rendering. On a macOS mismatched Pair that makes the meeting half-duplex for the local user. This is flagged, not decided here.
+- **ADR-0033 is unchanged.** An open Echo path still applies the Render gate while Noise cancelling is on, and Far-end audio counts as rendering. On a macOS mismatched Pair that makes the meeting half-duplex for the local user. Accepted for now (F7); C4 is the follow-on.
 
 ## Windows and Linux engine
 
@@ -103,7 +103,7 @@ So the plugin brings its own stack on Windows and Linux:
 
   This is the same pattern as `RTCAudioDevice` on Apple and the recordingless module on Android.
 - **Interop.** The full libwebrtc stack is unchanged: ICE, DTLS-SRTP, Opus with DTX and FEC, NetEq, GoogCC, and the video codecs. Interop is therefore what Chrome and flutter_webrtc peers already have.
-- **The fallback** is LiveKit's `libwebrtc` Rust crate, used if building on those hosts proves infeasible. It has the same design, prebuilt binaries, a Rust toolchain and LiveKit's patch set.
+- **The fallback** is to stop and ask James. If building unmodified libwebrtc on those hosts proves infeasible, nothing is shipped from a third-party archive. LiveKit's `libwebrtc` Rust crate has the same design, but it ships a patched libwebrtc, so it is an option only if James explicitly approves it as a new decision.
 - **Video codecs.** VP8 and VP9 only. There is no H.264 on Windows and Linux. This is revisited only if interop demands it.
 
 Only a real libwebrtc bug may be fixed upstream, and only with James's explicit approval.
@@ -140,9 +140,9 @@ The target is every TruCom and AI surface, end to end, driven from virtual sourc
 
 Only switching real devices and listening on real devices stay human.
 
-Every debug source follows ADR-0035 (#168, Fulcrum's MUST 21). The rule:
+Every debug source follows ADR-0035 (PR1, #168, merged as #178; ADR-0035 MUST 21). The rule:
 - it is compiled only under `kDebugMode`;
-- it lives in one debug folder;
+- it lives in one debug folder (F22 is open on how that reads across the platform packages);
 - it is reached through one guarded host call;
 - the release-AOT marker guard proves it is absent from release builds.
 
@@ -164,7 +164,7 @@ Every debug source follows ADR-0035 (#168, Fulcrum's MUST 21). The rule:
 - **Apple manual rendering in flutter_webrtc's factory.** Rejected: it fails on the Simulator, paces from the wall clock, and takes flutter_webrtc's single observer slot.
 - **Windows and Linux on flutter_webrtc's libwebrtc wrapper, with an upstream wrapper change (`SetAudioRecording` and `SetAudioPlayout`).** Rejected: James's rule against libwebrtc changes. Without the change, the wrapper's audio device opens the default devices beside the Session's for good.
 - **Windows and Linux on a third-party prebuilt libwebrtc (crow-misia, Shiguredo).** Rejected for shipping: both patch libwebrtc. They are usable only to start development before the library's own build exists.
-- **Windows and Linux on LiveKit's Rust `libwebrtc` crate.** Kept as the fallback. It has the same design, but brings a Rust toolchain, a pre-1.0 API and LiveKit's patch set.
+- **Windows and Linux on LiveKit's Rust `libwebrtc` crate.** Not the fallback: it ships a patched libwebrtc, which the no-patch rule forbids (plan F21). It becomes an option only if James explicitly approves it as a new decision. It also brings a Rust toolchain and a pre-1.0 API.
 - **A pure-Dart or lightweight stack (webrtc-rs, str0m, libdatachannel with Opus).** Rejected: none has NetEq-class jitter buffering and loss concealment, and most lack production congestion control. medea-flutter-webrtc had the right design but is archived.
 - **One engine on every platform (the library's own libwebrtc on mobile too).** Rejected for now. The mobile SDKs already take a custom audio device through public APIs, and their hardware codecs live in the SDK layers.
 - **One 48 kHz mono stream for everything (the spike).** Replaced: the realtime AI defaults to 24 kHz, and the meeting runs at the device rate, so a fixed 48 kHz adds a resample on one side or the other.
@@ -193,12 +193,12 @@ Every debug source follows ADR-0035 (#168, Fulcrum's MUST 21). The rule:
   - the webrtc package README.
 
   The shipped API stays until the PRs in the plan land.
-- **`CONTEXT.md` adds these terms:** Media plane, Peer link, Signal, Capture connector, Meeting Format, AI tap, Music mode, AI voice, Far-end audio, Duck, Device-audio Peer link, Library audio device module, Screen audio track, Injected camera source, Injected screen source, Synthetic endpoint event, Playback tap.
+- **`CONTEXT.md` adds these terms:** Media plane, Peer link, Signal, Capture connector, Meeting Format, AI tap, Music mode, AI voice, Far-end audio, Duck, Device-audio Peer link, Library audio device module, Screen audio track, Silent render, Injected camera source, Injected screen source, Synthetic endpoint event. The Debug harness terms (Injected capture source, Debug harness, Injected Endpoint, Endpoint override, Capture source seam, Playback tap) came with PR1 (#178).
 
 ## Decisions recorded
 
-James decided these on 2026-12-05. They are in the plan's section 8, and nothing is still open:
-- **Build.** No cloud or paid large runner. Unmodified libwebrtc is built on James's own hosts by a script, and the artifacts go on a FAC release. If that is infeasible, the fallback is the LiveKit Rust crate. The plan's A6a does not start until the orchestrator says go.
+James decided these on 2026-12-05. They are in the plan's section 8. Nine are resolved, C3 is deferred, and F22 is open:
+- **Build.** No cloud or paid large runner. Unmodified libwebrtc is built on James's own hosts by a script, and the artifacts go on a FAC release. If that is infeasible, stop and ask James (the LiveKit Rust crate is an option only if he approves it as a new decision). The plan's A6a does not start until the orchestrator says go.
 - **No upstream libwebrtc change** unless it fixes a genuine libwebrtc bug, and then only with explicit approval.
 - **F5.** The native-rate resampler moves from C2 into phase A (A2), so the AI tap never has two converters. The exception is removed.
 - **F7.** A macOS mismatched Pair being half-duplex in meetings (ADR-0033) is acceptable for now. C4 stays a follow-on.
@@ -208,3 +208,4 @@ James decided these on 2026-12-05. They are in the plan's section 8, and nothing
 - **F17.** flutter_webrtc stays for the Apple and Android binaries for now.
 - **AGENTS.md.** The reworded one-capture-stream non-negotiable is accepted.
 - **Windows.** The head is JamieAIWindows. C1 comes after the audio phase and uses AEC3 from the shipped binary.
+- **F22 (open, needs James's decision).** AGENTS.md says the Debug harness is one folder (`lib/src/debug/`), but the plan puts debug code in six platform packages. The proposal is in the plan's F22 row.

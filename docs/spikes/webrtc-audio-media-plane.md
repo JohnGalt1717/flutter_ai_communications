@@ -137,11 +137,11 @@ Two side findings from this read, outside the spike, that should be filed as iss
 
 **Mitigation now:** use `RTCAudioDevice::SetRecordingDevice`/`SetPlayoutDevice` (`include/rtc_audio_device.h`) to point the ADM at the same Pair FAC resolved, which avoids a profile flip. Map by name; VERIFY that the mapping holds.
 
-**Fix (small, upstream):**
+**Fix (small, upstream): superseded (no libwebrtc change, ADR-0036).**
 - A PR to `webrtc-sdk/libwebrtc` adding `RTCPeerConnection::SetAudioRecording(bool)`/`SetAudioPlayout(bool)` (about 10 lines; upstream `PeerConnectionInterface` has both). With playout off, `NullAudioPoller` drives decoding exactly as on Android.
 - A stale branch `feat/support-dummy-io` (3 ahead and 58 behind `main`, adds `audio_device_dummy.cc`) shows the maintainers have considered this.
 - After it merges, flutter_webrtc must ship a libwebrtc that contains it, then FAC widens its pin.
-- Fallback if upstream stalls: build the libwebrtc wrapper ourselves through `webrtc-sdk/webrtc-build`. That is a full Chromium-toolchain build per OS and architecture, and a standing cost.
+- (Superseded.) Fallback if upstream stalls: build the libwebrtc wrapper ourselves through `webrtc-sdk/webrtc-build`. That is a full Chromium-toolchain build per OS and architecture, and a standing cost.
 
 **FFI:**
 - FAC's Windows and Linux audio is Dart FFI, but libwebrtc is a C++ API. FAC needs a small C shim in `flutter_ai_communications_webrtc/{windows,linux}` (CMake, linking the `libwebrtc` that flutter_webrtc downloads into its `third_party/libwebrtc/lib`). The shim exposes `fac_rtc_*` C functions: factory, PeerConnection, SDP/ICE, `send_pcm`, a remote-PCM ring read.
@@ -413,7 +413,7 @@ Debug only: compiled behind `kDebugMode`, exported only from `debug.dart`, with 
 | Audio send edge (FFI ring, pacing, silence accounting) and Playout input seam in the platform interface | 1.5 |
 | iOS and macOS: FAC factory, `RTCAudioDevice` on FAC's engine, Playout input node, session ownership, `rawOptions` | 2.5 |
 | Android: FAC factory, recordingless ADM, sinks, mixer, Playout input, APM off | 2 |
-| Windows and Linux: C shim over the libwebrtc wrapper, CMake against flutter_webrtc's binary, FFI, ADM device mirroring, upstream PR | 3 |
+| Windows and Linux: C shim over the libwebrtc wrapper, CMake against flutter_webrtc's binary, FFI, ADM device mirroring, upstream PR (superseded: no libwebrtc change, ADR-0036) | 3 |
 | Web: AudioWorklet capture rewrite (B7), `RTCPeerConnection`, worklet send, element receive | 2.5 |
 | Video on the Peer link (5.5) on six platforms, inbound Video surfaces | 5 |
 | Debug: injected video and screen sources (B4), Playout tap and null render (B5), synthetic events (B6) | 4.5 |
@@ -427,7 +427,7 @@ Not included: the Windows AEC (K3), about 2 weeks.
 | # | Risk | Level | Mitigation |
 | --- | --- | --- | --- |
 | K1 | Send latency up 20–40 ms through the Dart round trip, and silence on Dart jank | Medium | Ring cushion plus counted silence now; native DSP option (5.3) later |
-| K2 | Windows and Linux ADM still opens the default mic and speaker until the upstream wrapper change ships | Medium | Mirror FAC's Pair onto the ADM devices; upstream PR; own-build fallback |
+| K2 | Windows and Linux ADM still opens the default mic and speaker until the upstream wrapper change ships | Medium | Superseded (no libwebrtc change, ADR-0036): the library's own device module opens no device |
 | K3 | **Windows has no library AEC.** Today libwebrtc's AEC3 protects TruCom meetings on Windows; after the move the Capture stream on speakers carries echo | **High** for Windows speakers | Add AEC to FAC Windows capture (the Windows Voice Capture DSP, `CLSID_CWMAudioAEC`, which libwebrtc's own Windows ADM uses as its built-in AEC; VERIFY) before TruCom on Windows moves. Until then, headsets only or the Render gate |
 | K4 | **macOS open Echo path becomes half-duplex in meetings** (ADR-0033 Render gate). Teams uses software AEC on mismatched pairs | Medium (product) | DECIDE with James: accept, or run WebRTC's APM AEC3 on that path. The second breaks "the bytes sent are the Capture stream" unless the AEC moves before the Capture stream |
 | K5 | Linux Speex AEC (200 ms tail) is weaker than AEC3 | Low to medium | Existing behaviour; measure with the echo e2e (`docs/echo-e2e.md`) |
@@ -482,7 +482,7 @@ Per platform the audio device is: iOS and macOS a custom RTCAudioDevice on the S
 
 ## 10. Open decisions for James and the FAC orchestrator
 
-1. **Capture Format for meeting Sessions:** 48 kHz with AI converted at its edge, or keep 24 kHz (5.2).
+1. **Capture Format for meeting Sessions:** resolved (ADR-0036): 24 kHz for the AI tap, the device rate for the meeting. 48 kHz with AI converted at its edge was replaced (5.2).
 2. **macOS open Echo path in meetings:** keep half-duplex, or add AEC3 before the Capture stream (K4).
 3. **Windows AEC before the TruCom Windows move (K3):** yes or no, and whether to use the Voice Capture DSP.
 4. **Barge-in:** does a remote human speaking duck AI voice (5.4)?

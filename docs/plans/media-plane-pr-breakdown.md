@@ -1,6 +1,6 @@
 # Media plane: PR breakdown
 
-Plan for ADR-0036 (the library owns the WebRTC media plane; the host owns signaling). Terms are from `CONTEXT.md`, section *Media plane* and *Debug sources*. Evidence and per-platform API citations are in the spike `docs/spikes/webrtc-audio-media-plane.md`. The Windows and Linux engine, and the throwaway proof behind it, are in `docs/spikes/desktop-webrtc-engine.md`. This plan does not repeat them.
+Plan for ADR-0036 (the library owns the WebRTC media plane; the host owns signaling). Terms are from `CONTEXT.md`, section *Media plane* and the Debug harness terms. Evidence and per-platform API citations are in the spike `docs/spikes/webrtc-audio-media-plane.md`. The Windows and Linux engine, and the throwaway proof behind it, are in `docs/spikes/desktop-webrtc-engine.md`. This plan does not repeat them.
 
 Decided by James (2026-12-05):
 - The library owns all WebRTC media. The host keeps UI, signaling, consent and the backend protocol.
@@ -11,7 +11,7 @@ Decided by James (2026-12-05):
 - Automation runs end to end from virtual sources.
 - Packages are workspace-only.
 - **No libwebrtc change.** The library does not patch libwebrtc or get a change into it upstream. Only a real libwebrtc bug may be fixed upstream, and only with James's explicit approval. As a result, A8 is withdrawn, and Windows and Linux run the library's own stack on unmodified libwebrtc (A6a, A6b).
-- **Own hosts build libwebrtc.** No cloud or paid large runner. Unmodified libwebrtc is built on James's own hosts (the Ubuntu dev host for Linux, JamieAIWindows for Windows) by a script, and the prebuilt artifacts are attached to a FAC release. If that proves infeasible, the fallback is the LiveKit Rust `libwebrtc` crate (A6a).
+- **Own hosts build libwebrtc.** No cloud or paid large runner. Unmodified libwebrtc is built on James's own hosts (the Ubuntu dev host for Linux, JamieAIWindows for Windows) by a script, and the prebuilt artifacts are attached to a FAC release. If that proves infeasible, stop and ask James: the LiveKit Rust `libwebrtc` crate ships a patched libwebrtc, so it is an option only if he explicitly approves it as a new decision (A6a, F21).
 - **One converter on the AI tap.** C2's native-rate resampler moves into phase A (A2), so the AI tap never has two converters. The two-conversion exception (F5) is gone.
 - **AGENTS.md wording accepted.** The reworded one-capture-stream non-negotiable stands (F19).
 - **Desktop video is VP8 and VP9 only.** No H.264 on Windows and Linux. Revisit only if interop demands it (F16).
@@ -28,7 +28,7 @@ Decided by James (2026-12-05):
 | A: Audio | A0–A11 | 17.75 | A loopback Peer link on iOS, Android, macOS, Linux and web sends the Capture stream and plays Far-end audio, proven by the Injected capture source and the Playback tap. Windows runs a Device-audio Peer link |
 | B: Video | B1–B7 | 10.5 | Camera and screen go through the library on every Peer link on all six platforms, with an Injected camera source and an Injected screen source. TruCom is cut over and the ADR-0032 bridge is gone |
 | **Initiative** | | **28.25 (about 28)** | Phase B done |
-| C: Follow-ons | C1–C4 | about 5, plus C4 | Not part of the initiative. C1 ends the Windows staging |
+| C: Follow-ons | C1–C4 | about 4.5, plus C4 (TBD) | Not part of the initiative. C1 ends the Windows staging |
 
 The desktop engine redesign (no libwebrtc change) moved the initiative from 25.5 to 27.75 engineer-weeks (+2.25):
 - A6 (1.75) and A8 (0.5) became A6a (1.5) and A6b (2.5).
@@ -154,7 +154,7 @@ One rule per platform for which devices WebRTC opens:
 Every PR follows the same conventions:
 - Tests run at public seams: `CommunicationsManager`, `Session`, the platform interface and `PeerLink`, using a fake platform adapter, not mocks of internals.
 - Fixture PCM goes in and bytes and events come out.
-- Shared fixtures live in `packages/flutter_ai_communications_test_support/fixtures/`:
+- Shared fixtures will live in `packages/flutter_ai_communications_test_support/fixtures/` (A1 creates the folder):
   - `speech_48k_mono.wav` and `speech_16k_mono.wav`;
   - `speech_48k_stereo.wav`, shaped like Music mode;
   - `tone_1k_24k_mono.wav`, standing in for AI voice;
@@ -232,7 +232,7 @@ Every PR follows the same conventions:
   - `tone_1k_24k_mono.wav` through `session.play` matches the tap file. It is byte-equal on the desktop pump and has correlation ≥ 0.98 on Apple and Android.
   - Silent render produces no output-device writes. The fake counts them; on Linux CI, a null sink reads silent.
   - The release-AOT guard stays green with the new markers.
-- **Depends on:** PR1 (#168, ADR-0035).
+- **Depends on:** PR1 (#168, merged as #178; ADR-0035).
 - **Effort:** 1.
 - **Risk:** low.
 - **Device or James:** none for CI, which uses the Simulator, the emulator and a Linux head.
@@ -400,7 +400,7 @@ Every PR follows the same conventions:
   - The Peer link send sequence numbers stay continuous and no stream is replaced (ADR-0004).
   - The marker tone in the loopback Playback tap switches from `marker_1` to `marker_2`.
   - Explicit selection expiry follows the removal.
-- **Depends on:** PR1, A1. The loopback assertion also needs A4, A5, A6b or A10 on that platform.
+- **Depends on:** PR1 (#168, merged as #178), A1. The loopback assertion also needs A4, A5, A6b or A10 on that platform.
 - **Effort:** 1.
 - **Risk:** low.
 - **Device or James:** none. It does not move a real route; that stays human.
@@ -443,7 +443,7 @@ Every PR follows the same conventions:
   - With `counter_720p30.y4m`, the Session Video surface and a Still decode the counter: fps within ±10% of 30, and no repeated counter beyond the Native Video Format's cadence.
   - Blur still runs: the Still differs from the source frame wherever a mask applies.
   - The release-AOT guard stays green.
-- **Depends on:** PR1.
+- **Depends on:** PR1 (#168, merged as #178).
 - **Effort:** 3.
 - **Risk:** medium, because it is six native graphs.
 - **Device or James:** none for CI.
@@ -531,7 +531,7 @@ Every PR follows the same conventions:
 | A0 | nothing |
 | A1 | A0 |
 | A2 (rings and the native-rate resampler) | A0 |
-| A3 | PR1 (#168) |
+| A3 | PR1 (#168, merged as #178) |
 | A4 | A1, A2, A3 |
 | A5 | A1, A2, A3 |
 | A6a | A0, and the orchestrator's go |
@@ -540,9 +540,9 @@ Every PR follows the same conventions:
 | A8 | withdrawn |
 | A9 | A0 |
 | A10 | A1, A3, A9 |
-| A11 | PR1, A1 (its loopback assertion also needs that platform's A4, A5, A6b or A10) |
+| A11 | PR1 (#168, merged as #178), A1 (its loopback assertion also needs that platform's A4, A5, A6b or A10) |
 | B1 | A1 |
-| B2 | PR1 |
+| B2 | PR1 (#168, merged as #178) |
 | B3 | A4, B1, B2 |
 | B4 | A5, B1, B2 |
 | B5 | A6b, A7, B1, B2 |
@@ -567,29 +567,30 @@ Some PRs can run in parallel:
 | F5 | ADR-0008 and the Conversion path rule (never two converters on one edge): after a mid-Session native rate change, the AI tap had two conversions in series | **Resolved (2026-12-05):** C2's native-rate resampler moved into A2. The AI tap and each Peer link convert from the native frames, so no edge ever has two converters. No exception remains |
 | F6 | ADR-0032: host-track processing | Stays until B7, then superseded |
 | F7 | "Full duplex allowed" against ADR-0033: on a macOS mismatched Pair, the Render gate silences capture while Far-end audio plays, so the meeting is half-duplex for the local user | **Resolved (2026-12-05):** half-duplex is acceptable for now. ADR-0033 is unchanged, and C4 stays a follow-on |
-| F8 | ADR-0035 (PR1) calls #171 a "render tap"; this glossary names it **Playback tap**, because `CONTEXT.md` uses "playback" for that edge, and lists "render tap" and "playout tap" under `_Avoid_` | aligned: PR1 (#178) uses Playback tap |
+| F8 | ADR-0035 (PR1) calls #171 a "render tap"; this glossary names it **Playback tap**, because `CONTEXT.md` uses "playback" for that edge, and lists "render tap" and "playout tap" under `_Avoid_` | aligned: PR1 (#168, merged as #178) uses Playback tap |
 | F9 | `CONTEXT.md` **Session purpose** lists "audio mode" under `_Avoid_` | The new option is named **Music mode**, with no "audio mode" type |
 | F10 | AGENTS.md (Layout): native C goes "inside the non-web packages that need it, not a root FFI stub" | `_media_core` is a non-web workspace package used by the plugin's native code, not a root stub. The `fac_rtc` shim and its hook live inside `_webrtc`, the package that needs them. Compliant, flagged for review |
 | F11 | Non-negotiable: microphone and camera permission are requested in `start()`, and screen permission at pick or share | A Peer link never prompts. `open` on a Session without the needed direction sends nothing for that direction (consent is the host's) |
 | F12 | Non-negotiable: one live Session per manager | Several Peer links bind to that one Session. No second Session |
 | F13 | "Workspace-only packages", read as every new package being a workspace member with `publish_to: none` | `_webrtc` depending on an unpublished `_media_core` means `_webrtc` cannot go to pub.dev either. That is consistent with #101 (consumed by git). **Resolved (2026-12-05):** `_media_core` is `publish_to: none` and the webrtc package stays off pub.dev |
 | F14 | The Duck trigger is "a remote human". The library cannot tell a human from an agent on the wire | Every remote counts as human by default, and the host marks agents (`setRemoteHuman`). **Resolved (2026-12-05):** every remote counts as human, and TruCom marks AI participants |
-| F15 | ADR-0035 does not exist yet; it lands with PR1 (#168) | This PR defines the debug terms it uses (Injected capture source, Debug harness, Silent render, Playback tap) in `CONTEXT.md`, and ADR-0036 states the MUST 21 rule inline. PR1 reuses these entries and adds ADR-0035 |
+| F15 | ADR-0035 and the debug terms did not exist when this plan was drafted | **Resolved by PR1 (#168, merged as #178):** ADR-0035 exists, and Injected capture source, Debug harness, Injected Endpoint, Endpoint override, Capture source seam and Playback tap are in `CONTEXT.md`. This PR adds only Silent render, Injected camera source, Injected screen source, Synthetic endpoint event and the Media plane terms |
 | F16 | Desktop video codecs. A stock libwebrtc build has VP8, VP9 and AV1 in software. H.264 needs `rtc_use_h264` with OpenH264 and FFmpeg, which raises a licence question | **Resolved (2026-12-05):** VP8 and VP9 only on Windows and Linux, no H.264. B7's SDP diff confirms that TruCom and the server's .NET peer negotiate VP8 or VP9. Revisit only if interop demands it |
 | F17 | flutter_webrtc stays a dependency for the Apple and Android binaries, so its own Windows and Linux plugin still ships a second `libwebrtc` beside the library's | VERIFY its size and whether it loads at plugin registration. Option: depend on webrtc-sdk's Maven AAR and SwiftPM `WebRTC` directly and drop flutter_webrtc (about 0.25 engineer-weeks). **Resolved (2026-12-05):** keep flutter_webrtc for the mobile binaries for now |
 | F18 | Non-negotiable: the microphone is requested inside `start()`. The Windows Device-audio Peer link's platform module opens the microphone later | Windows desktop apps get no runtime prompt. Access follows the privacy setting that the Session's own WASAPI capture already passed in `start()`. A failure is a typed Peer link value. A Peer link never prompts. Linux and every other platform open no WebRTC device |
 | F19 | AGENTS.md non-negotiable: "Transport, visualizer, and VOD see the same bytes". The Meeting Format and the AI tap are two Formats, and the Device-audio Peer link bypasses the stream | This PR rewords it to "the same frames, each at its edge Format with at most one Conversion path (ADR-0003 as amended by ADR-0036); the Windows Device-audio Peer link is the stated exception". **Resolved (2026-12-05):** James accepted the wording (AGENTS.md carries it) |
 | F20 | ADR-0008: the Transport receives "the declared edge Format". A Media plane Session has two capture edge Formats: the capture Format and the Meeting Format | ADR-0008 is amended by ADR-0036: both are declared edges, and each gets one Conversion path, with no exception (F5 resolved) |
-| F21 | James's rule: no libwebrtc patch or upstream change unless it fixes a libwebrtc bug, with his approval | A8 is withdrawn. A6a builds unmodified libwebrtc on James's own hosts, and third-party patched archives are development-only |
+| F21 | James's rule: no libwebrtc patch or upstream change unless it fixes a libwebrtc bug, with his approval | A8 is withdrawn. A6a builds unmodified libwebrtc on James's own hosts, and third-party patched archives (including LiveKit's) are development-only unless James approves one as a new decision |
+| F22 | AGENTS.md (Non-negotiables) says the Debug harness is "one folder (`packages/flutter_ai_communications/lib/src/debug/`)". A3 and B2 put debug code in the six platform packages too (native frame entry, Playback tap), and ADR-0036 says "one debug folder" | **Proposed, needs James's decision:** one debug-only folder per package, each exported only through that package's debug entry, all covered by the same `tool/debug_harness_guard.dart` marker list and release scan. AGENTS.md's bullet would be reworded to match. AGENTS.md is not edited in this PR |
 
 ## 8. Decisions for James
 
-All ten are resolved (James, 2026-12-05). None is open.
+Nine are resolved (James, 2026-12-05), C3 is deferred, and **F22 is open**: it needs James's decision (see the F22 row in section 7).
 
 1. **F7: resolved.** A macOS mismatched Pair being half-duplex in meetings (ADR-0033) is acceptable for now. C4 stays a follow-on.
 2. **F14: resolved.** Every remote counts as human for Duck by default, and TruCom marks AI participants.
 3. **F13: resolved.** `_media_core` is `publish_to: none`, and the webrtc package stays off pub.dev.
-4. **A6a build runner: resolved.** No cloud or paid large runner. Unmodified libwebrtc is built on James's own hosts (the Ubuntu dev host for Linux, JamieAIWindows for Windows) by a script that produces prebuilt artifacts attached to a FAC release. `df -h` is checked first (10–20 GB per target), and heavy builds run one at a time. If that is infeasible, the fallback is the LiveKit Rust `libwebrtc` crate. A6a does not start until the orchestrator says go. No upstream libwebrtc change unless it fixes a genuine libwebrtc bug, with James's explicit approval.
+4. **A6a build runner: resolved.** No cloud or paid large runner. Unmodified libwebrtc is built on James's own hosts (the Ubuntu dev host for Linux, JamieAIWindows for Windows) by a script that produces prebuilt artifacts attached to a FAC release. `df -h` is checked first (10–20 GB per target), and heavy builds run one at a time. If that is infeasible, stop and ask James: the LiveKit Rust crate ships a patched libwebrtc, so it is an option only if he explicitly approves it as a new decision. A6a does not start until the orchestrator says go. No upstream libwebrtc change unless it fixes a genuine libwebrtc bug, with James's explicit approval.
 5. **A7 and C1: resolved.** The Windows head is JamieAIWindows. C1 (Windows echo cancellation) comes after the audio phase and uses AEC3 from the shipped binary. Windows speakers leak AI voice until C1.
 6. **C3: not a decision for now.** Music mode details (stereo, whether AEC stays on, the Opus bitrate) wait until C2. This was never a blocker, and it stays a follow-on.
 7. **F5: resolved.** C2's native-rate resampler is pulled into phase A (A2), so the AI tap never has two converters. The two-conversion exception is removed (ADR-0036, ADR-0008, `CONTEXT.md`, F20). The initiative goes from 27.75 to 28.25 engineer-weeks (A2 +0.5, C2 -0.5 outside the initiative).

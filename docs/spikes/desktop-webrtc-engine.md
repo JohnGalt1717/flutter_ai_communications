@@ -6,7 +6,7 @@ Status: research spike, 2026-12-05. It changes ADR-0036 and `docs/plans/media-pl
 
 **The constraint.** James decided on 2026-12-05 that the library does not patch libwebrtc and does not get a change into it upstream. The only exception is a real libwebrtc bug, and fixing even that needs his explicit approval. Plan PR A8 broke this rule. It was a ~10-line upstream change to the `webrtc-sdk/libwebrtc` C++ wrapper that would add `SetAudioRecording` and `SetAudioPlayout`, so that the wrapper's built-in device module stops opening the default microphone and speaker. A missing wrapper API is not a bug. So A8 is withdrawn, and the Windows and Linux design must work without it.
 
-**Answer.** Windows and Linux use the library's own native WebRTC stack. That stack is **unmodified Google libwebrtc**, built from source by the library's own CI, and the plugin talks to it through a small C++ shim with a C ABI (`fac_rtc_*`). The shim creates the PeerConnection factory with **the library's own `webrtc::AudioDeviceModule`**, called the library audio device module in this doc. That module records from the A2 send ring, plays into the A2 receive ring, and opens no device. Passing a module in this way is libwebrtc's public, supported API (`CreatePeerConnectionFactory(..., default_adm, ...)`). It is also the pattern the plan already uses on mobile:
+**Answer.** Windows and Linux use the library's own native WebRTC stack. That stack is **unmodified Google libwebrtc**, built from source by a script on James's own hosts (no CI runner), and the plugin talks to it through a small C++ shim with a C ABI (`fac_rtc_*`). The shim creates the PeerConnection factory with **the library's own `webrtc::AudioDeviceModule`**, called the library audio device module in this doc. That module records from the A2 send ring, plays into the A2 receive ring, and opens no device. Passing a module in this way is libwebrtc's public, supported API (`CreatePeerConnectionFactory(..., default_adm, ...)`). It is also the pattern the plan already uses on mobile:
 - Apple: `RTCAudioDevice`.
 - Android: the recordingless `JavaAudioDeviceModule`.
 
@@ -58,7 +58,7 @@ Each option is judged on the same criteria:
 | # | Option | Library supplies capture, consumes playout | Stack completeness (ICE, DTLS-SRTP, Opus, DTX, jitter buffer, BWE) | Video for phase B | Build and size | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
 | O1 | flutter_webrtc's desktop wrapper as shipped | Partly. The custom source (`kCustom` + `CaptureFrame`) and a pre-gain sink work, but the platform module always opens the default devices (section 2) | Full libwebrtc | `CreateCustomVideoSource` | Already downloaded by flutter_webrtc | **Rejected.** Opens devices beside the Session forever unless libwebrtc changes |
-| **O2** | **The library's own stack: unmodified Google libwebrtc built by the library's CI, the library audio device module, and a `fac_rtc` C shim, on Windows and Linux** | **Yes. The module is the only audio device, so libwebrtc opens nothing. Audio processing is off (null module); the Session's echo canceller stays the only one** | **Full libwebrtc: the same ICE, DTLS-SRTP, Opus with DTX and FEC, NetEq, GoogCC and TWCC, and NACK/RED as Chrome** | **Native `AdaptedVideoTrackSource` and `VideoSinkInterface`; VP8, VP9 and AV1 in a stock build** | **About 14 MB stripped with audio and VP8 (measured). Static link, hidden symbols. Native Assets hook. BSD-3 (WebRTC) plus the BoringSSL, Opus and libvpx licences** | **Recommended** |
+| **O2** | **The library's own stack: unmodified Google libwebrtc built on James's own hosts, the library audio device module, and a `fac_rtc` C shim, on Windows and Linux** | **Yes. The module is the only audio device, so libwebrtc opens nothing. Audio processing is off (null module); the Session's echo canceller stays the only one** | **Full libwebrtc: the same ICE, DTLS-SRTP, Opus with DTX and FEC, NetEq, GoogCC and TWCC, and NACK/RED as Chrome** | **Native `AdaptedVideoTrackSource` and `VideoSinkInterface`; VP8, VP9 and AV1 in a stock build** | **About 14 MB stripped with audio and VP8 (measured). Static link, hidden symbols. Native Assets hook. BSD-3 (WebRTC) plus the BoringSSL, Opus and libvpx licences** | **Recommended** |
 | O3 | LiveKit `libwebrtc` and `webrtc-sys` Rust crates | Yes. The `AdmProxy` synthetic mode records nothing and plays out on an internal timer. `NativeAudioSource` pushes PCM, `NativeAudioStream` pulls it per remote track, and `apm.h` exposes AEC3 | Full libwebrtc (webrtc-sdk `m150_release` plus 14 LiveKit patches, including `external_audio_source.patch` on `audio_send_stream.cc`) | `NativeVideoSource`, `NativeVideoStream` | Prebuilt for Windows, Linux, macOS, iOS and Android: zips of 107–264 MB, about 15–20 MB linked. Needs a Rust toolchain on every developer machine and CI (`native_toolchain_rust` 1.1.2). Apache-2.0. Zed uses it on desktop (the build script cites zed-industries/zed#51433) | **Fallback.** Removes the Chromium build, but adds Rust, a pre-1.0 crate API and a third party's patch set |
 | O4 | A prebuilt "stock" libwebrtc (crow-misia `libwebrtc-bin`, or Shiguredo `webrtc-build`) instead of the library's own build | Yes, the same as O2 | Full | Same as O2 | Prebuilt: crow-misia Linux x64 is 67 MB `.tar.xz`, Shiguredo Windows x64 is 729 MB `.zip` | **Spike only.** Neither is unmodified: crow-misia applies `4k.patch` to `encoder_stream_factory.cc`, and Shiguredo applies 40+ functional patches. crow-misia's archive also lacked two constructors (section 4). Usable to start A6b before the library's build exists |
 | O5 | webrtc-rs | The library would own everything | ICE, DTLS, SRTP and RTP interceptors. No Opus, no NetEq-class jitter buffer or loss concealment, no production BWE | RTP only; codecs are the library's job | Rust | **Rejected.** Teams-class audio needs NetEq and GoogCC; rebuilding them takes months (the spike's pure-Dart rejection again) |
@@ -98,7 +98,7 @@ Findings that feed the plan:
 ## 5. The recommended design (O2) in the plan's terms
 
 **Binary.**
-- CI (`tool/webrtc_build/`) builds `branch-heads/7871` (m150, the same milestone as the webrtc-sdk binaries on mobile) with no patches. Targets: Windows x64 and arm64, Linux x64 and arm64.
+- A script (`tool/webrtc_build/`, run on James's own hosts, no CI runner) builds `branch-heads/7871` (m150, the same milestone as the webrtc-sdk binaries on mobile) with no patches. Targets: Windows x64 and arm64, Linux x64 and arm64.
 - `gn` arguments only: `is_debug=false rtc_include_tests=false rtc_build_examples=false is_component_build=false rtc_enable_protobuf=false symbol_level=0`, plus `use_custom_libcxx=false` on Windows.
 - The output is `libwebrtc.a` or `webrtc.lib` plus headers, published as a release asset of this repo with a sha256.
 - It is rebuilt only when the library moves to a new milestone.
@@ -125,7 +125,7 @@ Findings that feed the plan:
 - Send: the Production video path feeds a `webrtc::AdaptedVideoTrackSource` subclass (I420 through libyuv, which is in the build).
 - Receive: a `VideoSinkInterface<VideoFrame>` per remote track writes into a Flutter texture.
 - Codecs: VP8, VP9 and AV1 are software, as in a stock build.
-- H.264 needs `rtc_use_h264=true` with `proprietary_codecs` and `ffmpeg_branding="Chrome"`, which brings an OpenH264 and FFmpeg licence question. So H.264 on desktop is a James decision, and the B7 SDP diff checks that TruCom and the server negotiate a codec the desktop build has.
+- H.264 needs `rtc_use_h264=true` with `proprietary_codecs` and `ffmpeg_branding="Chrome"`, which brings an OpenH264 and FFmpeg licence question. So H.264 is out (F16); revisit only if interop demands it. The B7 SDP diff checks that TruCom and the server negotiate a codec the desktop build has.
 
 ## 6. One engine for every platform?
 
@@ -144,7 +144,7 @@ What this costs:
 
 | # | Risk | Level | Mitigation |
 | --- | --- | --- | --- |
-| E1 | **The library's CI must build Chromium-toolchain WebRTC.** A checkout is roughly 10–20 GB, and each target takes 1–2 h | Medium-high (first build) | Build only on a milestone bump, cache the archive as a release asset, and build on James's own hosts (no cloud or paid large runner; decided 2026-12-05). Until then, A6b develops against the crow-misia archive (O4) for Linux. If the build cannot be made to work, fall back to O3 |
+| E1 | **The library must build Chromium-toolchain WebRTC, on James's own hosts (no CI runner).** A checkout is roughly 10–20 GB, and each target takes 1–2 h | Medium-high (first build) | Build only on a milestone bump, cache the archive as a release asset, and build on James's own hosts (no cloud or paid large runner; decided 2026-12-05). Until then, A6b develops against the crow-misia archive (O4) for Linux. If the build cannot be made to work, fall back to O3 |
 | E2 | libc++ ABI: the Linux archive uses `std::__Cr` | Medium | The hook compiles the shim with clang against the checkout's libc++ headers (proven). Windows uses `use_custom_libcxx=false` |
 | E3 | Desktop video codecs are software only in a stock build, so 1080p screen share costs CPU | Medium | The Screen motion defaults (5 fps) and the 1080p cap already bound it. Measure in B5 |
 | E4 | flutter_webrtc stays a dependency for the Apple and Android binaries, so its own Windows and Linux plugin still ships its `libwebrtc` beside the library's | Low (size) | VERIFY its size and whether it loads at plugin registration. Option for James: depend on the webrtc-sdk Maven and SwiftPM binaries directly and drop flutter_webrtc |
@@ -156,10 +156,12 @@ What this costs:
 | PR | Before | After | Why |
 | --- | --- | --- | --- |
 | A6 (Linux shim over the wrapper) | 1.75 | split | |
-| A6a: desktop WebRTC build and hook (new) | — | 1.5 | Chromium build in CI, archive pinning, Native Assets hook, libc++ setup |
+| A2: native media core, now with the native-rate resampler | 1.25 | 1.75 | The resampler moved in from C2 (2026-12-05) |
+| A6a: desktop WebRTC build and hook (new) | — | 1.5 | Chromium build on James's hosts, archive pinning, Native Assets hook, libc++ setup |
 | A6b: desktop Peer link core, the library audio device module, Linux audio | — | 2.5 | The shim now wraps the native API (factory, PeerConnection, transceivers, SDP and ICE, stats, sinks) instead of calling the wrapper |
 | A7: Windows Device-audio Peer link | 1 | 1 | The same shim with the platform module; the device is set by endpoint id |
 | A8: upstream libwebrtc change | 0.5 + wait | withdrawn | James's rule |
 | B5: Windows and Linux video | 1.5 | 2 | A native video source and sink instead of wrapper calls |
-| **Initiative** | **25.5** | **27.75 (about 28)** | **+2.25** |
+| **Initiative** | **25.5** | **28.25 (about 28)** | **+2.75** |
 | C1: Windows echo cancellation (follow-on) | about 2 | about 1.5 | AEC3 from the shipped binary, an alternative to the Voice Capture DSP |
+| C2: native DSP core (follow-on, outside the initiative) | about 2 | about 1.5 | The resampler moved to A2 |

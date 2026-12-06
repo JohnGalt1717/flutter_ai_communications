@@ -157,7 +157,7 @@ The selection of a verified Native Format from Endpoint capabilities, preferring
 _Avoid_: format fallback, retry rate
 
 **Conversion path**:
-How a Session edge Format is related to the Native Format: identity, a single Dart converter, or a verified platform converter. Never two converters on the same edge. There is no exception: on a Media plane Session the AI tap and each Peer link convert from the native frames, so a mid-Session native rate change does not put two conversions in series (ADR-0036; plan F5).
+How a Session edge Format is related to the Native Format: identity, a single Dart converter, or a verified platform converter. Never two converters on the same edge. The converter is a single Dart converter, a verified platform converter, or the native media core's single resampler (ADR-0036). There is no exception: on a Media plane Session the AI tap and each Peer link convert from the native frames, so a mid-Session native rate change does not put two conversions in series (ADR-0036; plan F5).
 _Avoid_: transcoder chain, resample mode
 
 **Session status**:
