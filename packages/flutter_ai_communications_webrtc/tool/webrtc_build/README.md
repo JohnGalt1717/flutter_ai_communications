@@ -1,6 +1,6 @@
 # Own-host libwebrtc build (A6a, ADR-0036)
 
-Builds **unmodified** Google libwebrtc from `branch-heads/7871` (Chrome m150, the milestone of the webrtc-sdk binaries on iOS, macOS and Android) for the Windows and Linux Media plane. The `fac_rtc` shim (A6b) links the resulting archive; the Native Assets hook (phase 2) downloads it by sha256.
+Builds **unmodified** Google libwebrtc from `branch-heads/7871` (Chrome m150, the milestone of the webrtc-sdk binaries on iOS, macOS and Android) for the Windows and Linux Media plane. The Native Assets hook (`hook/build.dart`, A6a phase 2) downloads the published archive by sha256 and compiles and links the `fac_rtc` shim against it; A6b builds on that shim.
 
 Rules (F21): `gn` arguments only, **no patch**, nothing third-party in what ships (the crow-misia archive is development-only), no cloud or paid runner. Build on your own host.
 
@@ -11,7 +11,7 @@ Rules (F21): `gn` arguments only, **no patch**, nothing third-party in what ship
 | `pin.env` | The pinned inputs: libwebrtc commit on `branch-heads/7871`, depot_tools commit. Change only on a milestone bump. |
 | `gn/linux-x64.gn` | The gn args for Linux, each with the reason it is set. `@TARGET_CPU@` is `x64`. |
 | `build_linux.sh` | Fetch, sync, gen, build, package. x64 only: `--cpu arm64` is refused (it was never built or tested). |
-| `check_archive.sh` | Verifies an archive: sha256, layout, licences, headers, `nm` symbols, and a link-and-run probe (`check/factory_probe.cc`). |
+| `check_archive.sh` | Verifies an archive: sha256, layout, licences, headers, `nm` symbols, a link-and-run probe (`check/factory_probe.cc`), and the behaviour of the Library audio device module of the shim against it (`check/adm_probe.cc`). |
 | `gn/windows-x64.gn`, `build_windows.ps1` | **Stubs** for JamieAIWindows. Never run. See the header of the script. |
 
 ## Usage (Linux)
@@ -92,7 +92,7 @@ Beside the tarball: `<name>.tar.xz.sha256` (`sha256sum -c` format) and `<name>.m
 Notes that matter for phase 2:
 - **Builtin video factories.** On m150 `//:webrtc` does not contain `CreateBuiltinVideoEncoderFactory` and `CreateBuiltinVideoDecoderFactory` (`api/video_codecs:builtin_video_{en,de}coder_factory`). They are stock targets of the same checkout; the package step appends the objects of those targets that the archive lacks, and only those of `builtin_video_*_factory`, `rtc_internal_video_codecs`, `rtc_software_fallback_wrappers` and `rtc_simulcast_encoder_adapter`. Test objects (`obj/test/`, `fake_*`) are excluded and `check_archive.sh` asserts no `Fake*` or `ConfigurableFrameSize` symbols. Nothing is patched or newly defined.
 - **The libc++ runtime is in the archive, and only part of it is namespaced.** libc++'s C++ symbols are `std::__Cr`. The libc++abi runtime is **not**: `__cxa_*`, `__gxx_personality_v0`, `_Znwm`/`_ZdlPv` (`operator new`/`delete`) and the `std::exception` typeinfo keep their global names and would interpose libstdc++'s. Phase 2 must link `fac_rtc` with `-nostdlib++` and `-Wl,--exclude-libs,ALL`, with `-fvisibility=hidden` and only `fac_rtc_*` exported, and must never link libstdc++ into `fac_rtc.so`.
-- **Link with lld (LLVM 19 or newer).** With `use_lld=true`, Chromium compiles every object with ELF CREL relocations, which GNU ld and gold cannot read (`unknown architecture of input file`). The phase 2 hook links `fac_rtc` with `-fuse-ld=lld` and must check that `ld.lld` exists (on Ubuntu: `sudo apt install lld`). `use_lld=false` was tried and does not build: Chromium's own host tools (`protoc`) then link with GNU ld and fail. No gn arg turns CREL off by itself, and a patch is not allowed.
+- **Link with lld (LLVM 19 or newer).** With `use_lld=true`, Chromium compiles every object with ELF CREL relocations, which GNU ld and gold cannot read (`unknown architecture of input file`). The phase 2 hook links `fac_rtc` with `--ld-path=<lld>` and fails with instructions if no `ld.lld` 19 or newer is found (on Ubuntu: `sudo apt install lld-19`; see the package README for how it looks). `use_lld=false` was tried and does not build: Chromium's own host tools (`protoc`) then link with GNU ld and fail. No gn arg turns CREL off by itself, and a patch is not allowed.
 - **No H.264** (decision F16): `rtc_use_h264=false`. VP8, VP9 and AV1 are software, as in a stock build.
 - **libwebrtc opens no device in the probe.** The archive still contains libwebrtc's platform audio device module (Pulse); the shim never creates it (`CreateAudioDeviceModule` is only called on Windows, A7).
 

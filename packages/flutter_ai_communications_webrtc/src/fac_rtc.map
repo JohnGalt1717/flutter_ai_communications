@@ -1,0 +1,13 @@
+/* Linker version script for libfac_rtc (A6a, ADR-0036).
+ *
+ * Only fac_rtc_* is exported. Everything else, including the libc++abi runtime
+ * in libwebrtc.a (__cxa_*, __gxx_personality_v0, operator new/delete, the
+ * std::exception typeinfo: none of it is namespaced in the archive), stays
+ * local, so it can never interpose the host process's own libstdc++. This is
+ * the second guard beside -fvisibility=hidden and --exclude-libs,ALL. */
+{
+  global:
+    fac_rtc_*;
+  local:
+    *;
+};

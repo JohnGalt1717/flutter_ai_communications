@@ -118,6 +118,92 @@ jobs:
         working-directory: example
         run: flutter build linux --debug
 
+  # A6a phase 2 (ADR-0036). Compiles the fac_rtc shim on Linux x64 against the
+  # pinned libwebrtc release asset. CI never builds libwebrtc itself. Only the
+  # downloaded tarball is cached (keyed by its pinned sha256, and verified again
+  # by the hook on every run); the extraction, compile and link always start
+  # clean. The Native Assets hook is off by default, so no other job runs it.
+  fac-rtc-linux:
+    name: fac_rtc shim (Linux x64, pinned libwebrtc)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # Keep in step with hook/src/libwebrtc_pin.dart.
+      LIBWEBRTC_SHA256: eb7f30ad98e3beb961721e67257d934161d6a574795c108bc005527e9b5956be
+      LIBWEBRTC_ARCHIVE: fac-libwebrtc-m150.7871.6-r2-linux-x64.tar.xz
+      # The hook puts its download here (workspace root .dart_tool).
+      LIBWEBRTC_DOWNLOADS: .dart_tool/hooks_runner/shared/flutter_ai_communications_webrtc/build/libwebrtc/downloads
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The archive's libc++ headers need a recent clang, and its objects carry
+      # ELF CREL relocations that only lld 19 or newer reads (GNU ld cannot).
+      - name: Install clang, lld 19 and strace
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 libclang-rt-19-dev lld-19 strace xz-utils
+          mkdir -p "$HOME/fac-bin"
+          ln -s "$(command -v clang-19)" "$HOME/fac-bin/clang"
+          echo "$HOME/fac-bin" >> "$GITHUB_PATH"
+          clang-19 --version | head -n1
+          ld.lld-19 --version
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Pub get (workspace)
+        run: flutter pub get
+
+      - name: Restore the pinned archive download
+        id: archive-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LIBWEBRTC_DOWNLOADS }}
+          key: fac-libwebrtc-${{ env.LIBWEBRTC_SHA256 }}
+
+      - name: Hook helper tests (sha256 mismatch fails, flags, lld discovery)
+        working-directory: packages/flutter_ai_communications_webrtc
+        run: flutter test test/hook
+
+      # hooks.user_defines is read from the workspace root pubspec, which has no
+      # hooks block (the hook is off by default).
+      - name: Enable the fac_rtc hook
+        run: |
+          cat >> pubspec.yaml <<'EOF'
+
+          hooks:
+            user_defines:
+              flutter_ai_communications_webrtc:
+                fac_rtc: true
+          EOF
+
+      # Downloads (or restores) the asset, verifies its sha256, extracts it,
+      # compiles src/fac_rtc.cc and links libfac_rtc.so with lld. FAC_RTC_REQUIRE
+      # turns "the library was not built" into a failure.
+      - name: Build fac_rtc and run the smoke test
+        working-directory: packages/flutter_ai_communications_webrtc
+        env:
+          FAC_RTC_REQUIRE: '1'
+        run: flutter test test/native
+
+      - name: Exports, no audio processing module, leaks (LeakSanitizer), no audio device (strace)
+        run: packages/flutter_ai_communications_webrtc/tool/fac_rtc_check.sh
+
+      - name: Archive check and Library audio device module probe
+        env:
+          FAC_LLD: /usr/bin/ld.lld-19
+          CXX: clang++-19
+        run: |
+          packages/flutter_ai_communications_webrtc/tool/webrtc_build/check_archive.sh \
+            "$LIBWEBRTC_DOWNLOADS/$LIBWEBRTC_ARCHIVE" --sha256 "$LIBWEBRTC_SHA256"
+
   debug-harness-guard:
     name: Debug harness guard (release AOT)
     runs-on: ubuntu-latest
