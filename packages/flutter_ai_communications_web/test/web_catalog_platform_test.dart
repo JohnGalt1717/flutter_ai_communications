@@ -95,11 +95,27 @@ final class _GraphPlatform extends WebCatalogPlatform {
   void stopGraph() => releaseDeviceWatch();
 
   @override
-  void onDeviceChange() => deviceChanges++;
+  void onDeviceChange() {
+    deviceChanges++;
+    final failure = onDeviceChangeFailure;
+    if (failure != null) {
+      throw failure;
+    }
+  }
+
+  Object? onDeviceChangeFailure;
 
   var deviceChanges = 0;
 
   Future<List<Endpoint>> requestPermission() => refreshCatalog();
+}
+
+/// The log records from now until the test ends.
+List<LogRecord> _captureLogs() {
+  final records = <LogRecord>[];
+  final subscription = Logger.root.onRecord.listen(records.add);
+  addTearDown(subscription.cancel);
+  return records;
 }
 
 WebMediaDevice _mic(
@@ -435,8 +451,7 @@ void main() {
       () async {
         final source = _FakeMediaDevices(_labeled);
         final platform = _GraphPlatform(source);
-        final records = <LogRecord>[];
-        final logs = Logger.root.onRecord.listen(records.add);
+        final records = _captureLogs();
         final cameras = <List<CameraEndpoint>>[];
         final cameraErrors = <Object>[];
         final camera = platform.cameraCatalog.listen(
@@ -475,7 +490,6 @@ void main() {
 
         await camera.cancel();
         platform.stopGraph();
-        await logs.cancel();
         await source.close();
       },
     );
@@ -484,8 +498,7 @@ void main() {
         'not throw', () async {
       final source = _FakeMediaDevices(_labeled);
       final platform = WebCatalogPlatform(source);
-      final records = <LogRecord>[];
-      final logs = Logger.root.onRecord.listen(records.add);
+      final records = _captureLogs();
       final camera = platform.cameraCatalog.listen((_) {});
       await _settle();
 
@@ -495,7 +508,6 @@ void main() {
       expect(records.where((r) => r.level == Level.WARNING), hasLength(1));
 
       await camera.cancel();
-      await logs.cancel();
       await source.close();
     });
 
@@ -503,8 +515,7 @@ void main() {
         'a log, and the graph still hears the change', () async {
       final source = _FakeMediaDevices(_labeled);
       final platform = _GraphPlatform(source);
-      final records = <LogRecord>[];
-      final logs = Logger.root.onRecord.listen(records.add);
+      final records = _captureLogs();
       final errors = <Object>[];
       final subscription = platform.endpointCatalog.listen(
         (_) {},
@@ -522,7 +533,197 @@ void main() {
 
       await subscription.cancel();
       platform.stopGraph();
-      await logs.cancel();
+      await source.close();
+    });
+
+    test('the newest read failing before an older one finishes does not '
+        'strand the older one', () async {
+      final source = _FakeMediaDevices(_labeled);
+      final platform = WebCatalogPlatform(source);
+      final seen = <List<Endpoint>>[];
+      final errors = <Object>[];
+      final subscription = platform.endpointCatalog.listen(
+        seen.add,
+        onError: errors.add,
+      );
+      await _settle();
+      seen.clear();
+
+      source.devices = const [];
+      final older = source.scriptRead();
+      source.fire();
+      await _settle();
+      final newer = source.scriptRead();
+      source.fire();
+      await _settle();
+
+      newer.fail(StateError('enumerate failed'));
+      await _settle();
+      expect(errors, hasLength(1));
+      expect(seen, isEmpty, reason: 'the older read is still pending');
+
+      older.succeed();
+      await _settle();
+      expect(seen, hasLength(1), reason: 'the older answer is the newest one');
+      expect(seen.single, isEmpty);
+      await subscription.cancel();
+      await source.close();
+    });
+
+    test('three reads: the first held, the last failing, the middle one '
+        'finishing after is pushed, not held forever', () async {
+      final source = _FakeMediaDevices(_labeled);
+      final platform = WebCatalogPlatform(source);
+      final seen = <List<Endpoint>>[];
+      final errors = <Object>[];
+      final subscription = platform.endpointCatalog.listen(
+        seen.add,
+        onError: errors.add,
+      );
+      await _settle();
+      seen.clear();
+
+      source.devices = const [];
+      final first = source.scriptRead();
+      source.fire();
+      await _settle();
+      source.devices = _labeled.sublist(0, 3);
+      final middle = source.scriptRead();
+      source.fire();
+      await _settle();
+      final last = source.scriptRead();
+      source.fire();
+      await _settle();
+
+      first.succeed();
+      await _settle();
+      expect(seen, isEmpty, reason: 'two newer reads are pending');
+
+      last.fail(StateError('enumerate failed'));
+      await _settle();
+      expect(seen, hasLength(1), reason: 'the first answer is pushed');
+      expect(seen.single, isEmpty);
+
+      middle.succeed();
+      await _settle();
+      expect(seen, hasLength(2), reason: 'the middle one is newer than that');
+      expect(seen.last.map((e) => e.id), ['usb-in']);
+      expect(errors, hasLength(1));
+      await subscription.cancel();
+      await source.close();
+    });
+
+    test('a held read does not outlive its listeners: a re-joined subscriber '
+        'keeps its replay when the newest read then fails', () async {
+      final source = _FakeMediaDevices(_labeled);
+      final platform = WebCatalogPlatform(source);
+      final first = platform.endpointCatalog.listen((_) {});
+      await _settle();
+
+      source.devices = const [];
+      final older = source.scriptRead();
+      source.fire();
+      await _settle();
+      final newer = source.scriptRead();
+      source.fire();
+      await _settle();
+      older.succeed();
+      await _settle();
+      await first.cancel();
+      await _settle();
+
+      source.devices = _labeled.sublist(0, 3);
+      final seen = <List<Endpoint>>[];
+      final second = platform.endpointCatalog.listen(seen.add, onError: (_) {});
+      await _settle();
+      expect(seen.single.map((e) => e.id), ['usb-in']);
+
+      newer.fail(StateError('enumerate failed'));
+      await _settle();
+      expect(
+        seen,
+        hasLength(1),
+        reason: 'no older read lands after the replay',
+      );
+      await second.cancel();
+      await source.close();
+    });
+
+    test('a read that started before the last listener left pushes nothing '
+        'after a new subscriber replayed', () async {
+      final source = _FakeMediaDevices(_labeled);
+      final platform = WebCatalogPlatform(source);
+      final first = platform.endpointCatalog.listen((_) {});
+      await _settle();
+
+      source.devices = const [];
+      final stale = source.scriptRead();
+      source.fire();
+      await _settle();
+      await first.cancel();
+      await _settle();
+
+      source.devices = _labeled.sublist(0, 3);
+      final seen = <List<Endpoint>>[];
+      final second = platform.endpointCatalog.listen(seen.add);
+      await _settle();
+      expect(seen.single.map((e) => e.id), ['usb-in']);
+
+      stale.succeed();
+      await _settle();
+      expect(seen, hasLength(1), reason: 'the replay is newer than that read');
+      await second.cancel();
+      await source.close();
+    });
+
+    test('a superseded read that fails is still an error event, and the '
+        'catalog stays as the newer read pushed it', () async {
+      final source = _FakeMediaDevices(_labeled);
+      final platform = WebCatalogPlatform(source);
+      final seen = <List<Endpoint>>[];
+      final errors = <Object>[];
+      final subscription = platform.endpointCatalog.listen(
+        seen.add,
+        onError: errors.add,
+      );
+      await _settle();
+      seen.clear();
+
+      source.devices = const [];
+      final older = source.scriptRead();
+      source.fire();
+      await _settle();
+      final newer = source.scriptRead();
+      source.fire();
+      await _settle();
+
+      newer.succeed();
+      await _settle();
+      older.fail(StateError('enumerate failed'));
+      await _settle();
+      expect(errors, hasLength(1), reason: 'every failed re-read is reported');
+      expect(seen, hasLength(1), reason: 'and pushes nothing');
+      await subscription.cancel();
+      await source.close();
+    });
+
+    test('a graph whose onDeviceChange throws is logged, not left as an '
+        'unhandled error', () async {
+      final source = _FakeMediaDevices(_labeled);
+      final platform = _GraphPlatform(source);
+      final records = _captureLogs();
+      platform.startGraph();
+      await _settle();
+
+      final failure = StateError('observe failed');
+      platform.onDeviceChangeFailure = failure;
+      source.fire();
+      await _settle();
+      final warnings = records.where((r) => r.level == Level.WARNING).toList();
+      expect(warnings, hasLength(1));
+      expect(warnings.single.error, same(failure));
+
+      platform.stopGraph();
       await source.close();
     });
 
