@@ -1129,7 +1129,8 @@ gboolean ScreenGraph::CopyPixels(const uint8_t** buffer, uint32_t* width,
     }
     return FALSE;
   }
-  *buffer = front_.data();
+  upload_ = front_;
+  *buffer = upload_.data();
   *width = static_cast<uint32_t>(send_width_);
   *height = static_cast<uint32_t>(send_height_);
   return TRUE;

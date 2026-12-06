@@ -105,6 +105,10 @@ Debug builds only. The example installs it with `if (kDebugMode) FacDebugHarness
 | `ext.fac.playback` | `offset=<n> max=<n>` reads what the Session played; `clear=true`. |
 | `ext.fac.override` | `virtualOnly=true`, `capture=<id or name> render=<id or name>`, `injectedCamera=true`, `injectedScreen=true`, or `clear=true`. `injectedScreen=true` makes a screen share on a real host capture nothing real. |
 
+A screen pick that includes real sources still captures real thumbnails (and asks the OS for permission) unless the Session is virtual-only or `injectedScreen` is set: choosing the injected screen at the Share step is too late for a pick that already ran. The injected path runs the Video processor on the platform thread, per pushed frame (at most 1920 by 1080, at most 30 fps, debug builds only); keep injected frames small.
+
+The Linux live tests (`linux_pulse_streams_live_test.dart`, `linux_device_watch_live_test.dart`; the AEC and BlueZ ones have their own `FAC_AEC_LIVE`, `FAC_LIVE_BLUEZ`) open real Pulse streams or load Pulse modules on the host. A plain `flutter test` skips them; set `FAC_LIVE_AUDIO=1` to run them (CI does, on its own runner). Do not set it on a shared desk host.
+
 `dart tool/debug_harness_guard.dart source` checks the sources in seconds; `release` and `profile` build the example for Linux in that mode and search the AOT output for `tool/debug_harness_markers.txt`; `canary` needs the debug build. Linux runner check: [`.agents/workflows/debug-harness-linux-check.md`](.agents/workflows/debug-harness-linux-check.md).
 
 ## The `fac_rtc` native library (Linux x64, A6a)

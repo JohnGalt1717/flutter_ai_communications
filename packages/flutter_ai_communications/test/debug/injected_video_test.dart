@@ -750,6 +750,187 @@ void main() {
     );
   });
 
+  group('choosing the injected camera asks the OS for nothing', () {
+    test('by saved preference, with the real catalog present', () async {
+      install();
+      manager.bindCameraPreference(
+        const CameraPreference(
+          entries: [CameraPreferenceEntry(id: FacDebugEndpoints.cameraId)],
+        ),
+      );
+
+      final started = await manager.start(cameraSend: true);
+
+      expect(
+        (started as StartReady).session.selectedCameraId,
+        FacDebugEndpoints.cameraId,
+      );
+      expect(platform.cameraPermissionRequests, 0);
+      expect(platform.deviceCalls, isNot(contains('requestCameraPermission')));
+      expect(platform.startCameraCalls, 0);
+    });
+
+    test('by id, for a Session, a Camera preview and a later enable', () async {
+      install();
+
+      final started = await manager.start(
+        cameraSend: true,
+        cameraId: FacDebugEndpoints.cameraId,
+        cameraEnabled: false,
+      );
+      final session = (started as StartReady).session;
+      await session.enableVideo(cameraId: FacDebugEndpoints.cameraId);
+      await session.stop();
+      final preview = await manager.startCameraPreview(
+        cameraId: FacDebugEndpoints.cameraId,
+      );
+
+      expect(preview, isA<PreviewReady>());
+      expect(platform.cameraPermissionRequests, 0);
+      expect(platform.startCameraCalls, 0);
+    });
+
+    test(
+      'a real camera still asks, and a preference for a real one too',
+      () async {
+        install();
+        manager.bindCameraPreference(
+          const CameraPreference(
+            entries: [
+              CameraPreferenceEntry(id: 'back'),
+              CameraPreferenceEntry(id: FacDebugEndpoints.cameraId),
+            ],
+          ),
+        );
+
+        await manager.start(cameraSend: true);
+
+        expect(platform.cameraPermissionRequests, 1);
+        expect(platform.startCameraCalls, 1);
+      },
+    );
+
+    test('a disabled injected entry is not the choice', () async {
+      install();
+      manager.bindCameraPreference(
+        const CameraPreference(
+          entries: [
+            CameraPreferenceEntry(
+              id: FacDebugEndpoints.cameraId,
+              enabled: false,
+            ),
+            CameraPreferenceEntry(id: 'back'),
+          ],
+        ),
+      );
+
+      await manager.start(cameraSend: true);
+
+      expect(platform.cameraPermissionRequests, 1);
+    });
+
+    test(
+      'an adapter with no injected path: named, it is denied, not asked',
+      () async {
+        platform.injectedKinds = {};
+        install();
+
+        final started = await manager.start(
+          cameraSend: true,
+          cameraId: FacDebugEndpoints.cameraId,
+        );
+
+        expect((started as StartReady).session.isSendingVideo, isFalse);
+        expect(platform.cameraPermissionRequests, 0);
+      },
+    );
+  });
+
+  group('the camera and screen catalogs follow the override', () {
+    Future<List<List<String>>> collect(
+      Stream<List<String>> stream,
+      Future<void> Function() act,
+    ) async {
+      final seen = <List<String>>[];
+      final sub = stream.listen(seen.add);
+      await pumpEventQueue();
+      await act();
+      await pumpEventQueue();
+      await sub.cancel();
+      return seen;
+    }
+
+    Stream<List<String>> cameras() =>
+        manager.cameraCatalog.map((c) => [for (final e in c) e.id]);
+    test('subscribed before: narrowing and clearing re-list', () async {
+      final handle = install();
+      final real = [
+        ...FakeCommunicationsPlatform.defaultCameras.map((c) => c.id),
+        FacDebugEndpoints.cameraId,
+      ];
+
+      final seen = await collect(cameras(), () async {
+        handle.setOverride(const FacEndpointOverride(injectedCamera: true));
+        await pumpEventQueue();
+        handle.setOverride(null);
+      });
+
+      expect(seen.first, real);
+      expect(seen, contains(equals([FacDebugEndpoints.cameraId])));
+      expect(seen.last, real);
+    });
+
+    test('subscribed after: the state at subscribe time', () async {
+      final handle = install(options: virtualOnly);
+
+      expect(await cameras().first, [FacDebugEndpoints.cameraId]);
+      handle.setOverride(null);
+      expect((await cameras().first).length, greaterThan(1));
+    });
+
+    test(
+      'virtual-only set after subscribe stops listening to the adapter',
+      () async {
+        final handle = install();
+        final seen = await collect(cameras(), () async {
+          handle.setOverride(const FacEndpointOverride.virtualOnly());
+          await pumpEventQueue();
+          platform.publishCameras(const [
+            CameraEndpoint(id: 'leak', name: 'Leak'),
+          ]);
+        });
+
+        expect(
+          seen.expand((c) => c),
+          isNot(contains('leak')),
+          reason: 'a real camera appearing after virtual-only is not listed',
+        );
+        expect(seen.last, [FacDebugEndpoints.cameraId]);
+      },
+    );
+
+    test('the screen catalog rebinds the same way', () async {
+      final handle = install();
+      final started = await manager.start();
+      final session = (started as StartReady).session;
+      final seen = <List<String>>[];
+      final sub = session.screenSourceCatalog
+          .map((c) => [for (final e in c) e.id])
+          .listen(seen.add);
+      await pumpEventQueue();
+
+      handle.setOverride(const FacEndpointOverride(injectedScreen: true));
+      await pumpEventQueue();
+      handle.setOverride(null);
+      await pumpEventQueue();
+      await sub.cancel();
+
+      expect(seen.first, contains('display-0'));
+      expect(seen, contains(equals([FacDebugEndpoints.screenId])));
+      expect(seen.last, contains('display-0'));
+    });
+  });
+
   group('a real Session is unaffected', () {
     test('real camera and real screen reach the real adapter', () async {
       final handle = install();

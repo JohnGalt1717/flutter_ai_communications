@@ -632,11 +632,18 @@ List<String> checkSource(Directory root) {
           break;
         }
         from = at + token.length;
-        final before = source.substring(at < 600 ? 0 : at - 600, at);
-        if (!before.contains('if (!kDebugMode)')) {
+        // The guard must be in the same member as the token, not in a
+        // neighbour: the member starts at the last 2-space-indented line that
+        // ends in `{` before the token.
+        var memberStart = 0;
+        for (final m in _memberStart.allMatches(source.substring(0, at))) {
+          memberStart = m.start;
+        }
+        final body = source.substring(memberStart, at);
+        if (!RegExp(r'if \(!kDebugMode\) \{\s*return').hasMatch(body)) {
           findings.add(
-            '$f uses "$token" with no `if (!kDebugMode)` return before it: a '
-            'release build would carry the injected video entry',
+            '$f uses "$token" with no `if (!kDebugMode)` return earlier in the '
+            'same member: a release build would carry the injected video entry',
           );
         }
       }
@@ -652,6 +659,12 @@ List<String> checkSource(Directory root) {
   }
   return findings;
 }
+
+/// Members of one class, indented as the real adapter files are.
+String _seamClass(String members) =>
+    'class C {\n${members.trimRight().split('\n').map((l) => l.isEmpty ? l : '  $l').join('\n')}\n}\n';
+
+final _memberStart = RegExp(r'^  \S.*\{\s*$', multiLine: true);
 
 /// Every seam token in [source] must be on a line inside an `#ifndef NDEBUG`
 /// region (the `#else` side of one does not count).
@@ -861,6 +874,13 @@ Future<List<String>> checkCanary(
   for (final f in dartFiles(root).where(_inDebugFolder)) {
     harness.writeln(File('${root.path}/$f').readAsStringSync());
   }
+  // The adapters' injected entry is Dart too: the debug kernel must hold it.
+  for (final f in dartSeamFiles) {
+    final file = File('${root.path}/$f');
+    if (file.existsSync()) {
+      harness.writeln(file.readAsStringSync());
+    }
+  }
   // The debug plugin must hold the native entry the release plugin lacks.
   final plugin = File('${bundle!.path}/$pluginLibrary');
   if (!plugin.existsSync()) {
@@ -911,7 +931,7 @@ List<String> selfTest() {
       '$linuxFolder/thing.dart': 'class LinuxDebugThing {}\n',
       linuxLibrary: "library;\n\nexport 'src/debug/thing.dart';\n",
       // The seam in the adapter: Dart behind kDebugMode, native behind NDEBUG.
-      dartSeamFiles[0]: '''
+      dartSeamFiles[0]: _seamClass('''
 Future<void> a() async {
   if (!kDebugMode) {
     return;
@@ -919,15 +939,15 @@ Future<void> a() async {
   await m.invokeMethod('startInjectedCameraNative');
   await m.invokeMethod('pushInjectedFrameNative');
 }
-''',
-      dartSeamFiles[1]: '''
+'''),
+      dartSeamFiles[1]: _seamClass('''
 Future<void> b() async {
   if (!kDebugMode) {
     return;
   }
   await m.invokeMethod('startInjectedScreenNative');
 }
-''',
+'''),
       nativeSeamFiles[0]: '#ifndef NDEBUG\n  bool StartInjected();\n  bool injected_;\n#endif\n',
       nativeSeamFiles[1]: '#ifndef NDEBUG\nbool G::StartInjected() { return injected_; }\n#endif\n',
       nativeSeamFiles[2]: '#ifndef NDEBUG\n  bool PushInjected();\n#endif\n',
@@ -1300,13 +1320,38 @@ abstract final class FacDebugHarness {
     }, 'NoSuchLinuxMarker');
     // The injected video seam in the adapters.
     expectFinding('an injected channel name with no kDebugMode return', {
-      dartSeamFiles[0]: '''
+      dartSeamFiles[0]: _seamClass('''
 Future<void> a() async {
   await m.invokeMethod('startInjectedCameraNative');
   await m.invokeMethod('pushInjectedFrameNative');
 }
-''',
+'''),
     }, 'no `if (!kDebugMode)` return');
+    expectFinding('a guard in one member and the token in the next', {
+      dartSeamFiles[0]: _seamClass('''
+Future<void> a() async {
+  if (!kDebugMode) {
+    return;
+  }
+  await m.invokeMethod('startInjectedCameraNative');
+}
+
+Future<bool> b() async {
+  return m.invokeMethod('pushInjectedFrameNative');
+}
+'''),
+    }, 'no `if (!kDebugMode)` return earlier in the same member');
+    expectFinding('a guard that does not return', {
+      dartSeamFiles[0]: _seamClass('''
+Future<void> a() async {
+  if (!kDebugMode) {
+    log('x');
+  }
+  await m.invokeMethod('startInjectedCameraNative');
+  await m.invokeMethod('pushInjectedFrameNative');
+}
+'''),
+    }, 'no `if (!kDebugMode)` return earlier in the same member');
     expectFinding('an injected native token outside NDEBUG', {
       nativeSeamFiles[1]: 'bool G::StartInjected() { return injected_; }\n',
     }, 'outside `#ifndef NDEBUG`');

@@ -237,6 +237,16 @@ abstract class FlutterAiCommunicationsPlatform extends PlatformInterface {
     );
   }
 
+  /// Requests the camera for one start of [cameraId], or, when it is null, of
+  /// whichever camera [preference] resolves to, and waits for the OS answer.
+  /// Defaults to [requestCameraPermission]; a decorator that serves some
+  /// cameras without the OS (the Debug harness' injected camera, ADR-0035)
+  /// overrides it, so no OS ask and no device probe happens for those.
+  Future<CameraPermission> requestCameraPermissionFor({
+    String? cameraId,
+    CameraPreference preference = const CameraPreference(),
+  }) => requestCameraPermission();
+
   /// Starts the native camera graph. Does not fail the audio Session.
   Future<NativeGraphStart> startCameraNative({
     String? cameraId,

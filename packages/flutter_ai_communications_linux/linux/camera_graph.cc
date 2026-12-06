@@ -1312,6 +1312,10 @@ FlValue* CameraGraph::StartInjected(int width,
                                     int frame_rate,
                                     bool enabled,
                                     bool muted) {
+  // Cancel a device Start already queued on a worker thread (it captured the
+  // epoch before this call), as Stop() does: it must not run after this and
+  // clear the injected flag, then open a device.
+  lifecycle_epoch_.fetch_add(1);
   std::lock_guard<std::recursive_mutex> lifecycle(lifecycle_);
   FlValue* result = fl_value_new_map();
   // Whatever ran before (a device, an older injected path) stops first. The
@@ -1378,7 +1382,9 @@ bool CameraGraph::PushInjected(const uint8_t* rgba, int width, int height) {
   for (size_t i = 3; i < bytes; i += 4) {
     frame[i] = 255;
   }
-  // The same Video processor a device frame takes, before the texture.
+  // The same Video processor a device frame takes, before the texture. It runs
+  // here, on the platform thread, per pushed frame: the cost is bounded by the
+  // debug-only frame cap (1920x1080) and rate (30 fps) the harness enforces.
   processor_.Process(frame.data(), width, height);
   bool live = false;
   for (size_t i = 0; i + 3 < bytes; i += 64) {

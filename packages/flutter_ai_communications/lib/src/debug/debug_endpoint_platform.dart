@@ -127,8 +127,17 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   /// behind it, so they are open even when the Session started closed.
   var _injectedCamera = false;
 
+  /// Bumped by every camera start, select, stop and drop, so an injected start
+  /// whose answer arrives after one of those does not raise [_injectedCamera]:
+  /// the graph it started was replaced or stopped meanwhile, and a flag left up
+  /// would open the closed-Session calls onto a real camera.
+  var _cameraGeneration = 0;
+
   /// The same for the screen-send graph.
   var _injectedScreen = false;
+
+  /// The same for the screen-send graph.
+  var _screenGeneration = 0;
 
   /// What the last camera start asked for, so a pick of the injected camera
   /// restarts the path the way the Session left it.
@@ -508,9 +517,51 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   );
 
   @override
-  Stream<List<CameraEndpoint>> get cameraCatalog => _cameraClosed
-      ? Stream.value(_overlayCameras(const []))
-      : inner.cameraCatalog.map(_overlayCameras);
+  Stream<List<CameraEndpoint>> get cameraCatalog => _deviceCatalog(
+    closed: () => _cameraClosed,
+    real: () => inner.cameraCatalog,
+    overlay: _overlayCameras,
+    snapshot: enumerateCameras,
+  );
+
+  /// A camera or screen catalog that follows the override: while that side is
+  /// closed it lists the injected device alone and never listens to the
+  /// adapter; when the override changes it rebinds, as [endpointCatalog] does,
+  /// and pushes the catalog the new state implies.
+  Stream<List<T>> _deviceCatalog<T>({
+    required bool Function() closed,
+    required Stream<List<T>> Function() real,
+    required List<T> Function(List<T>) overlay,
+    required Future<List<T>> Function() snapshot,
+  }) => Stream<List<T>>.multi((listener) {
+    StreamSubscription<List<T>>? subscription;
+    void bind() {
+      unawaited(subscription?.cancel());
+      subscription = closed()
+          ? null
+          : real().listen(
+              (catalog) => listener.add(overlay(catalog)),
+              onError: listener.addError,
+            );
+    }
+
+    bind();
+    if (closed()) {
+      listener.add(overlay(const []));
+    }
+    final changes = _overrideChanges.stream.listen((_) async {
+      bind();
+      try {
+        listener.add(closed() ? overlay(const []) : await snapshot());
+      } on Object catch (error, stack) {
+        listener.addError(error, stack);
+      }
+    });
+    listener.onCancel = () async {
+      await subscription?.cancel();
+      await changes.cancel();
+    };
+  }, isBroadcast: true);
 
   @override
   Future<CameraPermission> requestCameraPermission() async {
@@ -522,6 +573,36 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
           : CameraPermission.denied;
     }
     return inner.requestCameraPermission();
+  }
+
+  /// A start of the injected camera, chosen by id or because the first enabled
+  /// entry of the saved Camera preference is it, asks the OS for nothing and
+  /// probes no device, with or without the override: nothing is opened.
+  @override
+  Future<CameraPermission> requestCameraPermissionFor({
+    String? cameraId,
+    CameraPreference preference = const CameraPreference(),
+  }) async {
+    final firstEnabled = preference.entries
+        .where((entry) => entry.enabled)
+        .firstOrNull
+        ?.id;
+    final injected = FacDebugEndpoints.isVirtualCamera(cameraId ?? firstEnabled);
+    if (injected && _cameraSupported) {
+      return CameraPermission.granted;
+    }
+    if (FacDebugEndpoints.isVirtualCamera(cameraId)) {
+      // Named, but the adapter has no injected path: nothing to ask for.
+      _refuseDevice();
+      return CameraPermission.denied;
+    }
+    if (_cameraClosed) {
+      return requestCameraPermission();
+    }
+    return inner.requestCameraPermissionFor(
+      cameraId: cameraId,
+      preference: preference,
+    );
   }
 
   @override
@@ -542,12 +623,25 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     _dropInjectedCamera();
     _cameraEnabled = enabled;
     _cameraMuted = muted;
-    return inner.startCameraNative(
+    final generation = _cameraGeneration;
+    final started = await inner.startCameraNative(
       cameraId: cameraId,
       videoFormat: videoFormat,
       enabled: enabled,
       muted: muted,
     );
+    _failClosedIfRaced(generation);
+    return started;
+  }
+
+  /// A device start was in flight while an injected one began: which graph the
+  /// adapter ended on is not known, so the injected flag stays down. Closed is
+  /// the safe side.
+  void _failClosedIfRaced(int cameraGeneration) {
+    if (cameraGeneration != _cameraGeneration) {
+      _log.warning('device camera start raced an injected one: fail closed');
+      _dropInjectedCamera();
+    }
   }
 
   Future<NativeGraphStart> _startInjectedCamera({
@@ -560,12 +654,19 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       _refuseDevice();
       return NativeGraphStart.unavailable;
     }
+    final generation = _cameraGeneration;
     final started = await inner.startInjectedVideoNative(
       InjectedVideoKind.camera,
       format: cameraFormat,
       enabled: enabled,
       muted: muted,
     );
+    if (generation != _cameraGeneration) {
+      // Another start, a pick or a stop came in while this one was in flight:
+      // that one owns the graph now. Raise no flag and start no clock.
+      _log.warning('injected camera start superseded');
+      return NativeGraphStart.unavailable;
+    }
     if (started != NativeGraphStart.started) {
       return started;
     }
@@ -578,6 +679,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   }
 
   void _dropInjectedCamera() {
+    _cameraGeneration++;
     cameraSource.stop();
     _injectedCamera = false;
   }
@@ -650,9 +752,12 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   );
 
   @override
-  Stream<List<ScreenSource>> get screenSourceCatalog => _screenClosed
-      ? Stream.value(_overlayScreens(const []))
-      : inner.screenSourceCatalog.map(_overlayScreens);
+  Stream<List<ScreenSource>> get screenSourceCatalog => _deviceCatalog(
+    closed: () => _screenClosed,
+    real: () => inner.screenSourceCatalog,
+    overlay: _overlayScreens,
+    snapshot: enumerateScreenSources,
+  );
 
   @override
   Future<ScreenPermission> requestScreenPermission() async {
@@ -711,12 +816,20 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     }
     // A device start replaces the graph, the injected one included.
     _dropInjectedScreen();
-    return inner.startScreenShareNative(
+    final generation = _screenGeneration;
+    final started = await inner.startScreenShareNative(
       sourceId: sourceId,
       includeSystemAudio: includeSystemAudio,
       cursor: cursor,
       motion: motion,
     );
+    if (generation != _screenGeneration) {
+      // An injected start began while the device start was in flight: see
+      // [_failClosedIfRaced].
+      _log.warning('device screen start raced an injected one: fail closed');
+      _dropInjectedScreen();
+    }
+    return started;
   }
 
   Future<NativeGraphStart> _startInjectedScreen() async {
@@ -726,10 +839,15 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       _refuseDevice();
       return NativeGraphStart.unavailable;
     }
+    final generation = _screenGeneration;
     final started = await inner.startInjectedVideoNative(
       InjectedVideoKind.screen,
       format: screenFormat,
     );
+    if (generation != _screenGeneration) {
+      _log.warning('injected screen start superseded');
+      return NativeGraphStart.unavailable;
+    }
     if (started != NativeGraphStart.started) {
       return started;
     }
@@ -748,6 +866,7 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   }
 
   void _dropInjectedScreen() {
+    _screenGeneration++;
     screenSource.stop();
     _injectedScreen = false;
   }
@@ -804,7 +923,9 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     if (!_cameraClosed) {
       // The device pick replaces the injected graph.
       _dropInjectedCamera();
+      final generation = _cameraGeneration;
       await inner.selectCameraNative(cameraId);
+      _failClosedIfRaced(generation);
     }
   }
 

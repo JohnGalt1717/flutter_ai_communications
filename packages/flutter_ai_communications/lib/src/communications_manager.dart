@@ -449,7 +449,10 @@ final class CommunicationsManager {
     required FlutterAiCommunicationsPlatform platform,
   }) async {
     try {
-      final permission = await platform.requestCameraPermission();
+      final permission = await platform.requestCameraPermissionFor(
+        cameraId: cameraId,
+        preference: preference,
+      );
       if (permission != CameraPermission.granted) {
         return (
           cameraId: cameraId,
@@ -596,7 +599,9 @@ final class CommunicationsManager {
     if (resolved == null) {
       return const PreviewFailed('none');
     }
-    final permission = await _platform.requestCameraPermission();
+    final permission = await _platform.requestCameraPermissionFor(
+      cameraId: resolved,
+    );
     if (permission != CameraPermission.granted) {
       return PreviewFailed(permission.name);
     }

@@ -107,6 +107,9 @@ class ScreenGraph {
   std::vector<uint8_t> front_;
   std::vector<uint8_t> staging_;
   std::vector<uint8_t> published_;
+  // What CopyPixels hands to the texture upload: a copy of front_, so a push or
+  // a resize of front_ cannot change the bytes being uploaded.
+  std::vector<uint8_t> upload_;
   int published_width_ = 0;
   int published_height_ = 0;
   int staging_width_ = 0;

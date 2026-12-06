@@ -138,6 +138,15 @@ abstract class ForwardingPlatform extends FlutterAiCommunicationsPlatform {
       inner.requestCameraPermission();
 
   @override
+  Future<CameraPermission> requestCameraPermissionFor({
+    String? cameraId,
+    CameraPreference preference = const CameraPreference(),
+  }) => inner.requestCameraPermissionFor(
+    cameraId: cameraId,
+    preference: preference,
+  );
+
+  @override
   Future<NativeGraphStart> startCameraNative({
     String? cameraId,
     VideoFormat? videoFormat,

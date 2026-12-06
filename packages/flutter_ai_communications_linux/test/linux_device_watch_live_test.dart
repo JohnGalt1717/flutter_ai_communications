@@ -39,9 +39,13 @@ Future<void> _settle(StreamIterator<void> changes) async {
   )) {}
 }
 
+/// Live tests touch the host's real Pulse daemon (they load modules and open
+/// streams). A plain `flutter test` and CI never do unless `FAC_LIVE_AUDIO=1`.
+final bool _live = Platform.environment['FAC_LIVE_AUDIO'] == '1';
+
 void main() {
   test('the watch reports a real Pulse sink being added and removed', () async {
-    if (!await _tool('pactl', ['info'])) {
+    if (!_live || !await _tool('pactl', ['info'])) {
       markTestSkipped('no reachable Pulse server');
       return;
     }
