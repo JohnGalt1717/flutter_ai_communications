@@ -257,6 +257,21 @@ if [[ "$DO_LINK" == 1 ]]; then
       bad "link failed; first errors:"; grep -E 'error|undefined' "$WORKDIR/probe/link.err" | head -n 12 | sed 's/^/        /'
     fi
   fi
+
+  echo "== 6. Library audio device module (src/fac_audio_device.h) against this archive"
+  if [[ -z "$LLD" || ! -x "$LLD" ]]; then
+    bad "no ld.lld (see step 5)"
+  elif "$CXX" "${CXXFLAGS[@]}" "${INCLUDES[@]}" -I "$HERE/../../src" -fuse-ld="$LLD" -nostdlib++ \
+        "$HERE/check/adm_probe.cc" "$ROOT/lib/libwebrtc.a" \
+        -lpthread -ldl -lm -o "$WORKDIR/probe/adm_probe" 2>"$WORKDIR/probe/adm_link.err"; then
+    if "$WORKDIR/probe/adm_probe" >"$WORKDIR/probe/adm_run.out" 2>&1; then
+      ok "adm_probe: $(tail -n1 "$WORKDIR/probe/adm_run.out")"
+    else
+      bad "adm_probe failed:"; sed 's/^/        /' "$WORKDIR/probe/adm_run.out" | head -n 40
+    fi
+  else
+    bad "adm_probe did not compile or link; first errors:"; grep -E 'error|undefined' "$WORKDIR/probe/adm_link.err" | head -n 12 | sed 's/^/        /'
+  fi
 fi
 
 echo

@@ -105,6 +105,49 @@ Debug builds only. The example installs it with `if (kDebugMode) FacDebugHarness
 
 `dart tool/debug_harness_guard.dart source` checks the sources in seconds; `release` and `profile` build the example for Linux in that mode and search the AOT output for `tool/debug_harness_markers.txt`; `canary` needs the debug build. Linux runner check: [`.agents/workflows/debug-harness-linux-check.md`](.agents/workflows/debug-harness-linux-check.md).
 
+## The `fac_rtc` native library (Linux x64, A6a)
+
+The WebRTC Transport plugin's Native Assets hook builds a small C++ shim,
+`fac_rtc`, against the library's own unmodified libwebrtc archive (ADR-0036).
+It is off by default. To build and check it on a Linux x64 machine:
+
+1. Install `clang` (19+), `ld.lld` 19+, `tar`, `xz`, `strace` (Ubuntu:
+   `sudo apt install clang-19 libclang-rt-19-dev lld-19 strace xz-utils`). No
+   lld on the PATH? Set the `lld` define below to the one in the libwebrtc build
+   checkout (`/repos/webrtc-build/checkout/src/third_party/llvm-build/Release+Asserts/bin/ld.lld`
+   on the Ubuntu dev host). Compiling is one translation unit and one link (about 260 MiB
+   peak and a few seconds, measured); check `free -g` anyway on the shared host.
+2. Add this to the **workspace root** `pubspec.yaml` (do not commit it; hooks
+   read user-defines only from the root, and not from the environment):
+
+   ```yaml
+   hooks:
+     user_defines:
+       flutter_ai_communications_webrtc:
+         fac_rtc: true
+         # libwebrtc_archive: /repos/webrtc-build/artifacts/fac-libwebrtc-m150.7871.6-r2-linux-x64.tar.xz
+         # lld: /path/to/ld.lld
+   ```
+
+   Without `libwebrtc_archive` the hook downloads the release asset (12 MB) and
+   checks its sha256 against `hook/src/libwebrtc_pin.dart`; with it, the local
+   file must match the same pin.
+3. Build and test: `cd packages/flutter_ai_communications_webrtc` then
+   `FAC_RTC_REQUIRE=1 flutter test test/native` (the first run builds
+   `libfac_rtc.so`; without `FAC_RTC_REQUIRE=1` the native tests skip when the
+   library is not built).
+4. `tool/fac_rtc_check.sh` runs `nm -D` (only `fac_rtc_*` exported), checks that
+   libstdc++ is not a dependency, runs a C smoke test under LeakSanitizer
+   (create and destroy 100 factories) and under `strace` (no Pulse, ALSA or
+   PipeWire file or socket). `tool/webrtc_build/check_archive.sh ARCHIVE
+   --sha256 HEX` checks the archive itself and runs the Library audio device
+   module against it. `flutter test test/hook` covers the hook's helpers (a
+   sha256 mismatch fails before anything is extracted).
+
+CI does the same in the `fac_rtc shim (Linux x64, pinned libwebrtc)` job. The
+hook does not build libwebrtc: to change the archive, see
+`packages/flutter_ai_communications_webrtc/tool/webrtc_build/README.md`.
+
 ## Tests
 
 `flutter test` from a **package** dir, never the workspace root. Native
