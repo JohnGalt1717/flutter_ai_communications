@@ -1078,32 +1078,19 @@ final class Session {
         return;
       }
       _endpoints = endpoints;
-      try {
-        await _applyResolution(
-          _resolver.resolve(
-            catalog: _catalog,
-            preference: _endpoints,
-            requireCapture: direction.hasCapture,
-            requireRender: direction.hasPlayback,
-            explicitCaptureId: _explicitCaptureId,
-            explicitRenderId: _explicitRenderId,
-            unusableCombinations: _unusableCombinations,
-          ),
-          cause: 'preference',
-        );
-      } on Object catch (error, stack) {
-        _logger.warning(
-          PipelineLog.line(PipelineLog.preferenceBound, {
-            'result': 'selectFailed',
-          }),
-          error,
-          stack,
-        );
-        _publishStatus(_computeStatus());
-        if (!diagnostics.observedMatchesDesired && _hasObservedRoute) {
-          _scheduleConvergence();
-        }
-      }
+      await _applyResolutionOrRetry(
+        _resolver.resolve(
+          catalog: _catalog,
+          preference: _endpoints,
+          requireCapture: direction.hasCapture,
+          requireRender: direction.hasPlayback,
+          explicitCaptureId: _explicitCaptureId,
+          explicitRenderId: _explicitRenderId,
+          unusableCombinations: _unusableCombinations,
+        ),
+        cause: 'preference',
+        event: PipelineLog.preferenceBound,
+      );
     });
   }
 
@@ -1527,7 +1514,7 @@ final class Session {
     }
     unawaited(
       _enqueue(() {
-        return _applyResolution(
+        return _applyResolutionOrRetry(
           _resolver.resolve(
             catalog: _catalog,
             preference: _endpoints,
@@ -1538,6 +1525,7 @@ final class Session {
             unusableCombinations: _unusableCombinations,
           ),
           cause: _preferenceControlled ? 'preference' : 'catalog',
+          event: PipelineLog.catalog,
         );
       }),
     );
@@ -1560,6 +1548,34 @@ final class Session {
     _publishStatus(_computeStatus());
     if (_hasObservedRoute) {
       _scheduleConvergence();
+    }
+  }
+
+  /// [_applyResolution] for the callers no host call waits on: a bound
+  /// preference, a catalog push, and the convergence walk-on.
+  ///
+  /// A failed native route change is an expected failure, not a crash. It is
+  /// logged under [event] at Warning, the status is published from the new
+  /// Desired Pair, and convergence is re-armed so the route is retried and
+  /// walks on if it never holds. [select] calls [_applyResolution] directly so
+  /// its error still reaches the host.
+  Future<void> _applyResolutionOrRetry(
+    PreferenceResolution resolution, {
+    required String cause,
+    required String event,
+  }) async {
+    try {
+      await _applyResolution(resolution, cause: cause);
+    } on Object catch (error, stack) {
+      _logger.warning(
+        PipelineLog.line(event, {'result': 'selectFailed'}),
+        error,
+        stack,
+      );
+      _publishStatus(_computeStatus());
+      if (!diagnostics.observedMatchesDesired && _hasObservedRoute) {
+        _scheduleConvergence();
+      }
     }
   }
 
@@ -1988,9 +2004,10 @@ final class Session {
       final renderOk = !direction.hasPlayback || next.desired.renderId != null;
       if (next.exhausted ||
           (captureOk && renderOk && next.desired != _desired)) {
-        await _applyResolution(
+        await _applyResolutionOrRetry(
           next,
           cause: _preferenceControlled ? 'preference' : 'explicit',
+          event: PipelineLog.applied,
         );
         return;
       }

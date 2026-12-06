@@ -1169,6 +1169,123 @@ void main() {
     );
 
     test(
+      'a failed route change on a catalog push is logged, published, retried',
+      () async {
+        Session.convergenceDeadline = const Duration(milliseconds: 300);
+        final records = <LogRecord>[];
+        final logger = Logger.detached('live-catalog-fail')..level = Level.ALL;
+        final logSub = logger.onRecord.listen(records.add);
+        final logged = CommunicationsManager(
+          platform: platform,
+          logger: logger,
+        );
+        await logged.bindPreference(usbFirst);
+        final session = ((await logged.start()) as StartReady).session;
+        expect(session.diagnostics.desired.captureId, 'speaker-in');
+        final statuses = <SessionStatus>[];
+        final statusSub = session.statuses.listen(statuses.add);
+        platform.selectEndpointsError = StateError('route failed');
+
+        platform.publishCatalog([...platform.catalog, ...usb]);
+        await _microtask();
+
+        final failures = records.where(
+          (record) => record.message == 'pipeline.catalog result=selectFailed',
+        );
+        expect(failures, hasLength(1));
+        expect(failures.single.level, Level.WARNING);
+        expect(failures.single.error, isA<StateError>());
+        expect(session.diagnostics.desired.captureId, 'usb-in');
+        expect(session.diagnostics.observedMatchesDesired, isFalse);
+        expect(statuses, isNotEmpty);
+        expect(
+          statuses.last.generation,
+          session.diagnostics.selectionGeneration,
+        );
+        expect(session.isStopped, isFalse);
+        platform.selectEndpointsError = null;
+        await _waitUntil(
+          () => session.diagnostics.observedMatchesDesired,
+          description: 'the failed catalog apply is retried by convergence',
+        );
+        expect(platform.selectedCaptureId, 'usb-in');
+        expect(platform.selectedRenderId, 'usb-out');
+        await statusSub.cancel();
+        await session.stop();
+        await logSub.cancel();
+      },
+    );
+
+    test(
+      'a persistent select error on the convergence walk-on is logged, '
+      'published, and retried',
+      () async {
+        Session.convergenceDeadline = const Duration(milliseconds: 300);
+        final records = <LogRecord>[];
+        final logger = Logger.detached('walk-on-fail')..level = Level.ALL;
+        final logSub = logger.onRecord.listen(records.add);
+        final logged = CommunicationsManager(
+          platform: platform,
+          logger: logger,
+        );
+        final session = ((await logged.start()) as StartReady).session;
+        expect(session.diagnostics.desired.captureId, 'airpods-in');
+        final statuses = <SessionStatus>[];
+        final statusSub = session.statuses.listen(statuses.add);
+        platform.selectEndpointsError = StateError('route failed');
+
+        platform.osRouteController.add(
+          const OsRouteChange(captureId: 'handset-in', renderId: 'handset-out'),
+        );
+        await _waitUntil(
+          () => records.any(
+            (record) =>
+                record.message == 'pipeline.route.applied result=selectFailed',
+          ),
+          description: 'the walk-on select failure is logged',
+        );
+
+        final failure = records.firstWhere(
+          (record) =>
+              record.message == 'pipeline.route.applied result=selectFailed',
+        );
+        expect(failure.level, Level.WARNING);
+        expect(failure.error, isA<StateError>());
+        expect(session.diagnostics.desired.captureId, isNot('airpods-in'));
+        expect(session.diagnostics.observedMatchesDesired, isFalse);
+        expect(
+          statuses.last.generation,
+          session.diagnostics.selectionGeneration,
+        );
+        expect(session.isStopped, isFalse);
+        platform.selectEndpointsError = null;
+        await _waitUntil(
+          () => session.diagnostics.observedMatchesDesired,
+          description: 'the failed walk-on is retried by convergence',
+        );
+        expect(session.status.code, isNot(SessionStatusCode.stopped));
+        await statusSub.cancel();
+        await session.stop();
+        await logSub.cancel();
+      },
+    );
+
+    test('select still propagates a failed route change to the host', () async {
+      final session = await speakerSession();
+      platform.publishCatalog([...platform.catalog, ...usb]);
+      await _microtask();
+      platform.selectEndpointsError = StateError('route failed');
+
+      await expectLater(
+        session.select(renderId: 'usb-out'),
+        throwsA(isA<StateError>()),
+      );
+
+      expect(session.isStopped, isFalse);
+      platform.selectEndpointsError = null;
+    });
+
+    test(
       'a paused catalog change updates Desired and applies at resume',
       () async {
         await manager.bindPreference(usbFirst);
