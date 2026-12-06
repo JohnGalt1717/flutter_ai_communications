@@ -1,6 +1,9 @@
 # One marker per line. tool/debug_harness_guard.dart fails when a RELEASE build of the
 # example contains any of them, and the canary requires the harness ones in the debug kernel.
-# Add a marker in the same change that adds a harness symbol, string or response code.
+# Add a marker in the same change that adds a harness symbol or string. A marker must be
+# harness-specific (an ext.fac.* name, a class, a path): never a plain word such as a response
+# code (rateLimited, notInstalled, ...), because a host app may use the same word in its own
+# vocabulary and trip the release guard (reported by a Fulcrum release bundle).
 ext.fac.inject
 ext.fac.playback
 ext.fac.override
@@ -23,13 +26,7 @@ fac-debug-injected
 parseWavPcm
 readInjectFile
 WavPcm
-fileInjectionOff
-directoryMissing
-badBase64
-sourceActive
 fac.debug
 isSafeInjectName
-notInstalled
-rateLimited
 _NoCaptureSource
 _Extensions
