@@ -87,7 +87,10 @@ void main() {
       'beginCatalogObservation',
       'enumerateEndpoints',
     ]);
-    expect(platform.catalogObservationLog.contains('endCatalogObservation'), isTrue);
+    expect(
+      platform.catalogObservationLog.contains('endCatalogObservation'),
+      isTrue,
+    );
     expect(platform.beginCatalogObservationCalls, 1);
     expect(platform.endCatalogObservationCalls, 1);
   });
@@ -110,26 +113,28 @@ void main() {
     expect(identical((second as StartReady).session, session), isFalse);
   });
 
-  test('muted Session still emits silence frames on the same capture subscription',
-      () async {
-    final session = ((await manager.start()) as StartReady).session;
-    final frames = <Uint8List>[];
-    final sub = session.capture.listen(frames.add);
-    final voice = _voiceFrame();
+  test(
+    'muted Session still emits silence frames on the same capture subscription',
+    () async {
+      final session = ((await manager.start()) as StartReady).session;
+      final frames = <Uint8List>[];
+      final sub = session.capture.listen(frames.add);
+      final voice = _voiceFrame();
 
-    platform.feedCapture(voice);
-    await _microtask();
-    expect(frames, [voice]);
+      platform.feedCapture(voice);
+      await _microtask();
+      expect(frames, [voice]);
 
-    session.mute();
-    platform.feedCapture(voice);
-    await _microtask();
-    expect(frames, hasLength(2));
-    expect(frames.last, Uint8List(voice.length));
-    expect(frames.last, isNot(equals(voice)));
+      session.mute();
+      platform.feedCapture(voice);
+      await _microtask();
+      expect(frames, hasLength(2));
+      expect(frames.last, Uint8List(voice.length));
+      expect(frames.last, isNot(equals(voice)));
 
-    await sub.cancel();
-  });
+      await sub.cancel();
+    },
+  );
 
   test('pause then resume keeps the Session and its capture stream', () async {
     final session = ((await manager.start()) as StartReady).session;
@@ -179,10 +184,10 @@ void main() {
   test('capture and playback Formats may differ', () async {
     final session =
         ((await manager.start(
-              captureFormat: const AudioFormat.pcm16le(sampleRate: 24000),
-              playbackFormat: const AudioFormat.pcm16le(sampleRate: 16000),
-            ))
-            as StartReady)
+                  captureFormat: const AudioFormat.pcm16le(sampleRate: 24000),
+                  playbackFormat: const AudioFormat.pcm16le(sampleRate: 16000),
+                ))
+                as StartReady)
             .session;
     expect(session.captureFormat.sampleRate, 24000);
     expect(session.playbackFormat.sampleRate, 16000);

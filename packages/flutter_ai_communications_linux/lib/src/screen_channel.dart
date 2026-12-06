@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
@@ -127,6 +128,66 @@ final class MethodChannelScreenBackend {
       lastFormat = null;
       lastUnavailableReason = 'none';
       return NativeGraphStart.unavailable;
+    }
+  }
+
+  /// Debug builds only: starts the screen path with no display behind it
+  /// (ADR-0035). `kDebugMode` is a compile-time constant, so a release or
+  /// profile AOT build drops this method and its channel names.
+  Future<NativeGraphStart> startInjected({required VideoFormat format}) async {
+    if (!kDebugMode) {
+      return NativeGraphStart.unavailable;
+    }
+    try {
+      final value = await _methods
+          .invokeMethod<Object?>('startInjectedScreenNative', {
+            'width': format.width,
+            'height': format.height,
+            'frameRate': format.frameRate,
+          });
+      if (value is Map &&
+          (value['status'] as String? ?? 'started') == 'started') {
+        final handle = value['textureId'] as int? ?? value['handle'] as int?;
+        final width = value['width'] as int?;
+        final height = value['height'] as int?;
+        lastSurface = handle == null
+            ? null
+            : VideoSurface(handle: handle, width: width, height: height);
+        lastFormat = width != null && height != null
+            ? VideoFormat(
+                width: width,
+                height: height,
+                frameRate: value['frameRate'] as int? ?? format.frameRate,
+              )
+            : format;
+        lastUnavailableReason = null;
+        return NativeGraphStart.started;
+      }
+    } on MissingPluginException {
+      // An older native graph has no injected path.
+    }
+    lastSurface = null;
+    lastFormat = null;
+    lastUnavailableReason = 'none';
+    return NativeGraphStart.unavailable;
+  }
+
+  /// Hands one RGBA frame to the injected screen path. False when it is not
+  /// running.
+  Future<bool> pushInjectedFrame(Uint8List rgba, int width, int height) async {
+    if (!kDebugMode) {
+      return false;
+    }
+    try {
+      return await _methods.invokeMethod<bool>('pushInjectedFrameNative', {
+            'kind': 'screen',
+            'width': width,
+            'height': height,
+            'rgba': rgba,
+          }) ==
+          true;
+    } on MissingPluginException {
+      return false;
     }
   }
 

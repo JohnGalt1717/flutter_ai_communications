@@ -9,6 +9,7 @@ import 'debug_endpoints.dart';
 import 'fac_endpoint_override.dart';
 import 'forwarding_platform.dart';
 import 'injected_capture_source.dart';
+import 'injected_video_source.dart';
 import 'playback_tap.dart';
 
 /// The platform adapter the Debug harness puts in front of the real one
@@ -20,6 +21,14 @@ import 'playback_tap.dart';
 /// capture and render Endpoints are both injected runs with no native graph:
 /// nothing real is opened, the capture frames come from the
 /// [InjectedCaptureSource], and the played bytes go to the [PlaybackTap].
+///
+/// The injected camera and the injected screen are two more virtual devices, in
+/// the Camera catalog and the Screen source catalog. A camera or screen start
+/// that names one starts the adapter's injected video path
+/// ([FlutterAiCommunicationsPlatform.startInjectedVideoNative]): no camera is
+/// opened, no display captured, no OS permission asked and no Share frame
+/// drawn, and the frames come from an [InjectedVideoSource] through the same
+/// native Production video path a device feeds.
 ///
 /// Any other Session reaches the real adapter unchanged; the tap sits beside
 /// it only when [tapRealSessions] is on. Fails closed: a start that mixes an injected Endpoint with a real one,
@@ -35,7 +44,25 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     this.renderName,
     FacEndpointOverride? initialOverride,
     this.tapRealSessions = false,
-  }) : _override = initialOverride;
+    InjectedVideoSource? cameraSource,
+    InjectedVideoSource? screenSource,
+    this.cameraName,
+    this.screenName,
+    this.cameraFormat = const VideoFormat(
+      width: 640,
+      height: 360,
+      frameRate: 10,
+    ),
+    this.screenFormat = const VideoFormat(
+      width: 960,
+      height: 540,
+      frameRate: 5,
+    ),
+  }) : _override = initialOverride,
+       cameraSource =
+           cameraSource ?? InjectedVideoSource(kind: InjectedVideoKind.camera),
+       screenSource =
+           screenSource ?? InjectedVideoSource(kind: InjectedVideoKind.screen);
 
   static final Logger _log = Logger('fac.debug');
 
@@ -54,6 +81,24 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
 
   /// Display name of the silent output, or null for its id.
   final String? renderName;
+
+  /// The injected camera's frames.
+  final InjectedVideoSource cameraSource;
+
+  /// The injected screen's frames.
+  final InjectedVideoSource screenSource;
+
+  /// Display name of the injected camera, or null for its id.
+  final String? cameraName;
+
+  /// Display name of the injected screen, or null for its id.
+  final String? screenName;
+
+  /// The one native mode the injected camera advertises and runs at.
+  final VideoFormat cameraFormat;
+
+  /// Size and rate of the injected screen path.
+  final VideoFormat screenFormat;
 
   final StreamController<void> _overrideChanges =
       StreamController<void>.broadcast();
@@ -74,6 +119,21 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   String? _captureId;
   String? _renderId;
   AudioFormat? _playbackFormat;
+
+  /// Whether the camera graph on the adapter is the injected one: it was
+  /// started by this decorator through the injected video seam and no device
+  /// start has replaced it. While it is, calls on the camera path (enable,
+  /// mute, processor, still, sinks, surfaces) reach a graph that has no device
+  /// behind it, so they are open even when the Session started closed.
+  var _injectedCamera = false;
+
+  /// The same for the screen-send graph.
+  var _injectedScreen = false;
+
+  /// What the last camera start asked for, so a pick of the injected camera
+  /// restarts the path the way the Session left it.
+  var _cameraEnabled = true;
+  var _cameraMuted = false;
 
   /// The Endpoint override in force, or null.
   FacEndpointOverride? get currentOverride => _override;
@@ -116,6 +176,53 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   /// (stop, off, mute, system audio off, flush, pause) are never gated, so a
   /// real device is always closable.
   bool get _closed => _virtualOnly || _latchedClosed;
+
+  /// Whether the camera is closed to devices: [_closed], or the Endpoint
+  /// override selects the injected camera ([FacEndpointOverride.injectedCamera]).
+  /// Evaluated now, and only ever narrower than [_closed] allows, so it needs no
+  /// latch.
+  bool get _cameraClosed => _closed || (_override?.injectedCamera ?? false);
+
+  /// The same for the screen ([FacEndpointOverride.injectedScreen]).
+  bool get _screenClosed => _closed || (_override?.injectedScreen ?? false);
+
+  /// Records a refused camera or screen ask as the Session's when the whole
+  /// adapter is closed. A device closed by the override alone is not a Session
+  /// decision and latches nothing.
+  void _refuseDevice() {
+    if (_closed) {
+      _refuse();
+    }
+  }
+
+  /// Whether a call on the camera path is open: nothing is closed, or the
+  /// graph is the injected one (no device can open behind it).
+  bool get _cameraOpen => !_cameraClosed || _injectedCamera;
+
+  /// The same for the screen-send path.
+  bool get _screenOpen => !_screenClosed || _injectedScreen;
+
+  bool get _cameraSupported => supportsInjectedVideo(InjectedVideoKind.camera);
+
+  bool get _screenSupported => supportsInjectedVideo(InjectedVideoKind.screen);
+
+  /// Whether the adapter behind this decorator can run an injected [kind] path.
+  bool supportsInjectedVideo(InjectedVideoKind kind) =>
+      inner.injectedVideoKinds.contains(kind);
+
+  List<CameraEndpoint> _overlayCameras(List<CameraEndpoint> real) {
+    final injected = _cameraSupported
+        ? [FacDebugEndpoints.camera(name: cameraName, mode: cameraFormat)]
+        : const <CameraEndpoint>[];
+    return _cameraClosed ? injected : [...real, ...injected];
+  }
+
+  List<ScreenSource> _overlayScreens(List<ScreenSource> real) {
+    final injected = _screenSupported
+        ? [FacDebugEndpoints.screen(name: screenName, mode: screenFormat)]
+        : const <ScreenSource>[];
+    return _screenClosed ? injected : [...real, ...injected];
+  }
 
   @override
   void beginSessionStart() {
@@ -392,19 +499,27 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   // a time. A member that could OPEN a device does nothing under `_closed` and
   // answers with a value; one that CLOSES a device always reaches the adapter;
   // one that only reads state or listens to an event stream stays forwarded.
+  // The injected camera and screen are the exception that opens nothing: a
+  // start that names one runs the adapter's injected video path, and while that
+  // path is the live graph its calls reach a graph with no device behind it.
   @override
-  Future<List<CameraEndpoint>> enumerateCameras() async =>
-      _closed ? const [] : inner.enumerateCameras();
+  Future<List<CameraEndpoint>> enumerateCameras() async => _overlayCameras(
+    _cameraClosed ? const [] : await inner.enumerateCameras(),
+  );
 
   @override
-  Stream<List<CameraEndpoint>> get cameraCatalog =>
-      _closed ? Stream.value(const <CameraEndpoint>[]) : inner.cameraCatalog;
+  Stream<List<CameraEndpoint>> get cameraCatalog => _cameraClosed
+      ? Stream.value(_overlayCameras(const []))
+      : inner.cameraCatalog.map(_overlayCameras);
 
   @override
   Future<CameraPermission> requestCameraPermission() async {
-    if (_closed) {
-      _refuse();
-      return CameraPermission.denied;
+    if (_cameraClosed) {
+      _refuseDevice();
+      // The injected camera needs no permission: nothing is opened.
+      return _cameraSupported
+          ? CameraPermission.granted
+          : CameraPermission.denied;
     }
     return inner.requestCameraPermission();
   }
@@ -416,10 +531,17 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     bool enabled = true,
     bool muted = false,
   }) async {
-    if (_closed) {
-      _refuse();
+    if (FacDebugEndpoints.isVirtualCamera(cameraId)) {
+      return _startInjectedCamera(enabled: enabled, muted: muted);
+    }
+    if (_cameraClosed) {
+      _refuseDevice();
       return NativeGraphStart.unavailable;
     }
+    // A device start replaces the graph, the injected one included.
+    _dropInjectedCamera();
+    _cameraEnabled = enabled;
+    _cameraMuted = muted;
     return inner.startCameraNative(
       cameraId: cameraId,
       videoFormat: videoFormat,
@@ -428,13 +550,71 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     );
   }
 
+  Future<NativeGraphStart> _startInjectedCamera({
+    required bool enabled,
+    required bool muted,
+  }) async {
+    _dropInjectedCamera();
+    if (!_cameraSupported) {
+      _log.warning('injected camera refused: the adapter has no injected path');
+      _refuseDevice();
+      return NativeGraphStart.unavailable;
+    }
+    final started = await inner.startInjectedVideoNative(
+      InjectedVideoKind.camera,
+      format: cameraFormat,
+      enabled: enabled,
+      muted: muted,
+    );
+    if (started != NativeGraphStart.started) {
+      return started;
+    }
+    _injectedCamera = true;
+    _cameraEnabled = enabled;
+    _cameraMuted = muted;
+    _syncCameraClock();
+    _log.info('injected camera started: no camera is opened');
+    return started;
+  }
+
+  void _dropInjectedCamera() {
+    cameraSource.stop();
+    _injectedCamera = false;
+  }
+
+  void _syncCameraClock() {
+    if (_injectedCamera && _cameraEnabled) {
+      if (!cameraSource.isActive) {
+        cameraSource.start(
+          cameraFormat,
+          (rgba, width, height) => inner.pushInjectedVideoFrameNative(
+            InjectedVideoKind.camera,
+            rgba: rgba,
+            width: width,
+            height: height,
+          ),
+        );
+      }
+    } else {
+      cameraSource.stop();
+    }
+  }
+
+  /// Closing: always reaches the adapter.
+  @override
+  Future<void> stopCameraNative() async {
+    _dropInjectedCamera();
+    await inner.stopCameraNative();
+  }
+
   // Attaching a consumer to a camera or screen path is OPENING: it is how a
   // Transport plugin starts sending the path. Detaching stays forwarded. While
   // closed no surface is published either, so nothing running on the adapter (a
-  // Camera preview that started real) can reach a Session.
+  // Camera preview that started real) can reach a Session. The injected path is
+  // the one thing a closed Session may attach to: it has no device behind it.
   @override
   Future<void> attachProductionVideoPathNative({required String token}) async {
-    if (!_closed) {
+    if (_cameraOpen) {
       await inner.attachProductionVideoPathNative(token: token);
     }
   }
@@ -443,49 +623,74 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
   Future<void> attachScreenProductionVideoPathNative({
     required String token,
   }) async {
-    if (!_closed) {
+    if (_screenOpen) {
       await inner.attachScreenProductionVideoPathNative(token: token);
     }
   }
 
   @override
-  VideoSurface? get lastVideoSurface => _closed ? null : inner.lastVideoSurface;
+  VideoSurface? get lastVideoSurface =>
+      _cameraOpen ? inner.lastVideoSurface : null;
 
   @override
   VideoSurface? get lastScreenSurface =>
-      _closed ? null : inner.lastScreenSurface;
+      _screenOpen ? inner.lastScreenSurface : null;
 
   @override
   Stream<VideoSurface?> get videoSurfaces =>
-      inner.videoSurfaces.where((_) => !_closed);
+      inner.videoSurfaces.where((_) => _cameraOpen);
 
   @override
   Stream<VideoSurface?> get screenSurfaces =>
-      inner.screenSurfaces.where((_) => !_closed);
+      inner.screenSurfaces.where((_) => _screenOpen);
 
   @override
-  Future<List<ScreenSource>> enumerateScreenSources() async =>
-      _closed ? const [] : inner.enumerateScreenSources();
+  Future<List<ScreenSource>> enumerateScreenSources() async => _overlayScreens(
+    _screenClosed ? const [] : await inner.enumerateScreenSources(),
+  );
 
   @override
-  Stream<List<ScreenSource>> get screenSourceCatalog => _closed
-      ? Stream.value(const <ScreenSource>[])
-      : inner.screenSourceCatalog;
+  Stream<List<ScreenSource>> get screenSourceCatalog => _screenClosed
+      ? Stream.value(_overlayScreens(const []))
+      : inner.screenSourceCatalog.map(_overlayScreens);
 
   @override
   Future<ScreenPermission> requestScreenPermission() async {
-    if (_closed) {
-      _refuse();
-      return ScreenPermission.denied;
+    if (_screenClosed) {
+      _refuseDevice();
+      // Only the injected screen is left to pick from, and it needs none.
+      return _screenSupported
+          ? ScreenPermission.granted
+          : ScreenPermission.denied;
     }
     return inner.requestScreenPermission();
   }
 
+  /// A start of the injected screen asks the OS for nothing, whatever the
+  /// override says: no sheet, no recording permission.
+  @override
+  Future<ScreenPermission> requestScreenPermissionFor(String sourceId) async {
+    if (FacDebugEndpoints.isVirtualScreen(sourceId)) {
+      return _screenSupported
+          ? ScreenPermission.granted
+          : ScreenPermission.denied;
+    }
+    if (_screenClosed) {
+      _refuseDevice();
+      return ScreenPermission.denied;
+    }
+    return inner.requestScreenPermissionFor(sourceId);
+  }
+
+  /// Under virtual-only the pick has only the injected screen, so it opens no
+  /// OS picker and captures no thumb.
   @override
   Future<NativeGraphStart> beginScreenPickNative() async {
-    if (_closed) {
-      _refuse();
-      return NativeGraphStart.unavailable;
+    if (_screenClosed) {
+      _refuseDevice();
+      return _screenSupported
+          ? NativeGraphStart.started
+          : NativeGraphStart.unavailable;
     }
     return inner.beginScreenPickNative();
   }
@@ -497,10 +702,15 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     bool cursor = true,
     bool motion = false,
   }) async {
-    if (_closed) {
-      _refuse();
+    if (FacDebugEndpoints.isVirtualScreen(sourceId)) {
+      return _startInjectedScreen();
+    }
+    if (_screenClosed) {
+      _refuseDevice();
       return NativeGraphStart.unavailable;
     }
+    // A device start replaces the graph, the injected one included.
+    _dropInjectedScreen();
     return inner.startScreenShareNative(
       sourceId: sourceId,
       includeSystemAudio: includeSystemAudio,
@@ -508,6 +718,64 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       motion: motion,
     );
   }
+
+  Future<NativeGraphStart> _startInjectedScreen() async {
+    _dropInjectedScreen();
+    if (!_screenSupported) {
+      _log.warning('injected screen refused: the adapter has no injected path');
+      _refuseDevice();
+      return NativeGraphStart.unavailable;
+    }
+    final started = await inner.startInjectedVideoNative(
+      InjectedVideoKind.screen,
+      format: screenFormat,
+    );
+    if (started != NativeGraphStart.started) {
+      return started;
+    }
+    _injectedScreen = true;
+    screenSource.start(
+      screenFormat,
+      (rgba, width, height) => inner.pushInjectedVideoFrameNative(
+        InjectedVideoKind.screen,
+        rgba: rgba,
+        width: width,
+        height: height,
+      ),
+    );
+    _log.info('injected screen started: no display is captured');
+    return started;
+  }
+
+  void _dropInjectedScreen() {
+    screenSource.stop();
+    _injectedScreen = false;
+  }
+
+  /// Closing: always reaches the adapter.
+  @override
+  Future<void> stopScreenShareNative() async {
+    _dropInjectedScreen();
+    await inner.stopScreenShareNative();
+  }
+
+  /// The decorator is the only caller of the injected seam, on [inner]. A
+  /// caller that reaches it through the decorator gets nothing.
+  @override
+  Future<NativeGraphStart> startInjectedVideoNative(
+    InjectedVideoKind kind, {
+    required VideoFormat format,
+    bool enabled = true,
+    bool muted = false,
+  }) async => NativeGraphStart.unavailable;
+
+  @override
+  Future<bool> pushInjectedVideoFrameNative(
+    InjectedVideoKind kind, {
+    required Uint8List rgba,
+    required int width,
+    required int height,
+  }) async => false;
 
   @override
   Stream<Uint8List> get nativeCapture =>
@@ -520,71 +788,102 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     }
   }
 
+  /// Picking the injected camera starts the injected path; any other pick is a
+  /// device and is closed under virtual-only.
   @override
   Future<void> selectCameraNative(String cameraId) async {
-    if (!_closed) {
+    if (FacDebugEndpoints.isVirtualCamera(cameraId)) {
+      if (!_injectedCamera) {
+        await _startInjectedCamera(
+          enabled: _cameraEnabled,
+          muted: _cameraMuted,
+        );
+      }
+      return;
+    }
+    if (!_cameraClosed) {
+      // The device pick replaces the injected graph.
+      _dropInjectedCamera();
       await inner.selectCameraNative(cameraId);
     }
   }
 
-  /// Off closes the camera and always reaches the adapter; on opens it.
+  /// Off closes the camera and always reaches the adapter; on opens it, unless
+  /// the graph is the injected one, which has no camera to open.
   @override
   Future<void> setCameraEnabledNative(bool enabled) async {
-    if (!enabled || !_closed) {
-      await inner.setCameraEnabledNative(enabled);
+    if (!enabled) {
+      _cameraEnabled = false;
+      _syncCameraClock();
+      await inner.setCameraEnabledNative(false);
+    } else if (_cameraOpen) {
+      await inner.setCameraEnabledNative(true);
+      _cameraEnabled = true;
+      _syncCameraClock();
     }
   }
 
   /// Muting (black frames) always reaches the adapter; unmuting is opening.
   @override
   Future<void> setMuteVideoNative(bool muted) async {
-    if (muted || !_closed) {
+    if (muted || _cameraOpen) {
       await inner.setMuteVideoNative(muted);
+      _cameraMuted = muted;
     }
   }
 
   @override
   Future<NativeProcessorResult> setVideoProcessorNative(
     VideoProcessor processor,
-  ) async => _closed
-      ? NativeProcessorResult.unavailable
-      : inner.setVideoProcessorNative(processor);
+  ) async => _cameraOpen
+      ? inner.setVideoProcessorNative(processor)
+      : NativeProcessorResult.unavailable;
 
   @override
   Future<StillFrame?> captureStillNative() async =>
-      _closed ? null : inner.captureStillNative();
+      _cameraOpen ? inner.captureStillNative() : null;
 
   @override
   Future<StillFrame?> captureScreenStillNative() async =>
-      _closed ? null : inner.captureScreenStillNative();
+      _screenOpen ? inner.captureScreenStillNative() : null;
 
-  /// Clearing the Share frame closes; pointing it at a source opens.
+  /// Clearing the Share frame closes. Pointing it at a real source opens. The
+  /// injected screen has no display to draw a frame around, so it never
+  /// reaches the adapter.
   @override
   Future<void> indicateScreenSourceNative(String? sourceId) async {
-    if (sourceId == null || !_closed) {
+    if (sourceId == null) {
+      await inner.indicateScreenSourceNative(null);
+    } else if (!FacDebugEndpoints.isVirtualScreen(sourceId) && !_screenClosed) {
       await inner.indicateScreenSourceNative(sourceId);
     }
   }
 
+  /// The injected screen has no thumb: nothing is captured to draw one.
   @override
   VideoSurface? screenPreviewNative(String sourceId) =>
-      _closed ? null : inner.screenPreviewNative(sourceId);
+      _screenClosed || FacDebugEndpoints.isVirtualScreen(sourceId)
+      ? null
+      : inner.screenPreviewNative(sourceId);
 
-  /// Off closes the system-audio capture; on opens it.
+  /// Off closes the system-audio capture; on opens it. The injected screen has
+  /// no system audio, and a device capture must never open behind it.
   @override
   Future<bool> setIncludeSystemAudioNative(bool enabled) async =>
-      !enabled || !_closed ? inner.setIncludeSystemAudioNative(enabled) : false;
+      !enabled || (!_screenClosed && !_injectedScreen)
+      ? inner.setIncludeSystemAudioNative(enabled)
+      : false;
 
   @override
   Future<void> setScreenMotionNative(bool motion) async {
-    if (!_closed) {
+    if (!_screenClosed && !_injectedScreen) {
       await inner.setScreenMotionNative(motion);
     }
   }
 
   @override
   Future<void> setScreenCursorNative(bool cursor) async {
-    if (!_closed) {
+    if (!_screenClosed && !_injectedScreen) {
       await inner.setScreenCursorNative(cursor);
     }
   }
@@ -599,7 +898,11 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       : inner.lastObservedRoute;
 
   /// Closes the streams this decorator owns. The inner adapter is the host's.
-  Future<void> dispose() => _overrideChanges.close();
+  Future<void> dispose() {
+    cameraSource.stop();
+    screenSource.stop();
+    return _overrideChanges.close();
+  }
 }
 
 final class _NoCaptureSource implements CaptureSource {

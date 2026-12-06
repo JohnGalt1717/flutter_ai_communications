@@ -25,8 +25,10 @@ import 'package:flutter_skill/flutter_skill.dart';
 import 'package:logging/logging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// English names for the injected Endpoints. The library holds no display
-/// text (ADR-0005); the example supplies it, for debug builds only.
+/// English names for the injected devices: the microphone and the silent
+/// output in the Endpoint list, the injected camera in the Camera list and the
+/// injected screen in the Share picker. The library holds no display text
+/// (ADR-0005); the example supplies it, for debug builds only.
 ///
 /// `--dart-define=FAC_DEBUG_VIRTUAL_ONLY=true` starts virtual-only and locks it,
 /// so a run opens no real audio device, camera or screen. A define can only narrow: it cannot turn the
@@ -35,6 +37,8 @@ const _virtualOnly = bool.fromEnvironment('FAC_DEBUG_VIRTUAL_ONLY');
 const _debugOptions = FacDebugOptions(
   captureName: 'Injected microphone (test)',
   renderName: 'Injected output (silent, test)',
+  cameraName: 'Injected camera (test)',
+  screenName: 'Injected screen (test)',
   override: _virtualOnly ? FacEndpointOverride.virtualOnly() : null,
   lockOverride: _virtualOnly,
 );

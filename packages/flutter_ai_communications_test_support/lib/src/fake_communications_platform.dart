@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 
-
 /// In-memory adapter for tests. Does not touch a real device.
 final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   /// Creates a fake adapter.
@@ -824,8 +823,10 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   int get lastCameraLiveFrames => _cameraLiveFrames;
 
   @override
-  Future<List<CameraEndpoint>> enumerateCameras() async =>
-      List<CameraEndpoint>.of(cameras);
+  Future<List<CameraEndpoint>> enumerateCameras() async {
+    deviceCalls.add('enumerateCameras');
+    return List<CameraEndpoint>.of(cameras);
+  }
 
   /// Catalog updates tests inject.
   late final StreamController<List<CameraEndpoint>> cameraCatalogController =
@@ -836,8 +837,10 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
       );
 
   @override
-  Stream<List<CameraEndpoint>> get cameraCatalog =>
-      cameraCatalogController.stream;
+  Stream<List<CameraEndpoint>> get cameraCatalog {
+    deviceCalls.add('cameraCatalog');
+    return cameraCatalogController.stream;
+  }
 
   /// Replaces the Camera catalog and broadcasts it.
   void publishCameras(List<CameraEndpoint> next) {
@@ -848,6 +851,7 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   @override
   Future<CameraPermission> requestCameraPermission() async {
     cameraPermissionRequests++;
+    deviceCalls.add('requestCameraPermission');
     return cameraPermission;
   }
 
@@ -859,6 +863,8 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
     bool muted = false,
   }) async {
     startCameraCalls++;
+    deviceCalls.add('startCameraNative');
+    injectedCameraRunning = false;
     if (cameraPermission != CameraPermission.granted) {
       cameraRunning = false;
       _lastVideoSurface = null;
@@ -900,6 +906,7 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   @override
   Future<void> stopCameraNative() async {
     stopCameraCalls++;
+    injectedCameraRunning = false;
     cameraRunning = false;
     _lastVideoSurface = null;
     _cameraFrameCount = 0;
@@ -908,11 +915,15 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
 
   @override
   Future<void> selectCameraNative(String cameraId) async {
+    deviceCalls.add('selectCameraNative');
     selectedCameraId = cameraId;
   }
 
   @override
   Future<void> setCameraEnabledNative(bool enabled) async {
+    if (enabled && !injectedCameraRunning) {
+      deviceCalls.add('setCameraEnabledNative');
+    }
     cameraEnabled = enabled;
     cameraRunning = enabled;
     _lastVideoSurface = enabled
@@ -993,6 +1004,9 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   @override
   Future<StillFrame?> captureScreenStillNative() async {
     captureScreenStillCalls++;
+    if (!injectedScreenRunning) {
+      deviceCalls.add('captureScreenStillNative');
+    }
     final thrown = screenStillThrow;
     if (thrown != null) {
       throw thrown;
@@ -1106,11 +1120,14 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   String? get lastScreenUnavailableReason => _lastScreenUnavailableReason;
 
   @override
-  Future<List<ScreenSource>> enumerateScreenSources() async =>
-      List<ScreenSource>.of(screenSources);
+  Future<List<ScreenSource>> enumerateScreenSources() async {
+    deviceCalls.add('enumerateScreenSources');
+    return List<ScreenSource>.of(screenSources);
+  }
 
   @override
   Stream<List<ScreenSource>> get screenSourceCatalog async* {
+    deviceCalls.add('screenSourceCatalog');
     yield List<ScreenSource>.of(screenSources);
     yield* screenCatalogController.stream;
   }
@@ -1121,11 +1138,13 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
   @override
   Future<ScreenPermission> requestScreenPermission() async {
     screenPermissionRequests++;
+    deviceCalls.add('requestScreenPermission');
     return screenPermission;
   }
 
   @override
   Future<NativeGraphStart> beginScreenPickNative() async {
+    deviceCalls.add('beginScreenPickNative');
     if (beginScreenPickDelay > Duration.zero) {
       await Future<void>.delayed(beginScreenPickDelay);
     }
@@ -1162,12 +1181,17 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
 
   @override
   Future<void> indicateScreenSourceNative(String? sourceId) async {
+    if (sourceId != null) {
+      deviceCalls.add('indicateScreenSourceNative');
+    }
     indicatedScreenSourceId = sourceId;
   }
 
   @override
-  VideoSurface? screenPreviewNative(String sourceId) =>
-      _screenPreviews[sourceId];
+  VideoSurface? screenPreviewNative(String sourceId) {
+    deviceCalls.add('screenPreviewNative');
+    return _screenPreviews[sourceId];
+  }
 
   @override
   Future<NativeGraphStart> startScreenShareNative({
@@ -1177,6 +1201,8 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
     bool motion = false,
   }) async {
     startScreenShareCalls++;
+    deviceCalls.add('startScreenShareNative');
+    injectedScreenRunning = false;
     final thrown = screenShareThrow;
     if (thrown != null) {
       throw thrown;
@@ -1236,6 +1262,7 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
 
   @override
   Future<void> stopScreenShareNative() async {
+    injectedScreenRunning = false;
     screenSending = false;
     selectedScreenSourceId = null;
     includeSystemAudio = false;
@@ -1246,6 +1273,9 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
 
   @override
   Future<bool> setIncludeSystemAudioNative(bool enabled) async {
+    if (enabled) {
+      deviceCalls.add('setIncludeSystemAudioNative');
+    }
     if (!systemAudioAvailable) {
       includeSystemAudio = false;
       return false;
@@ -1264,6 +1294,115 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
     screenCursor = cursor;
   }
 
+  // ---- Injected video seam (ADR-0035)
+
+  /// The paths this fake can feed from injected frames. Empty by default, as
+  /// every release adapter is; a test turns a kind on.
+  Set<InjectedVideoKind> injectedKinds = <InjectedVideoKind>{};
+
+  @override
+  Set<InjectedVideoKind> get injectedVideoKinds =>
+      Set<InjectedVideoKind>.of(injectedKinds);
+
+  /// Every call that could open a camera or capture a display: its name, in
+  /// order. An injected path opens neither, so a test that must open no real
+  /// device asserts this stays empty.
+  final List<String> deviceCalls = <String>[];
+
+  /// How many times [startInjectedVideoNative] ran, by kind.
+  final Map<InjectedVideoKind, int> startInjectedVideoCalls = {
+    for (final kind in InjectedVideoKind.values) kind: 0,
+  };
+
+  /// Frames the injected paths took, by kind, in order.
+  final Map<InjectedVideoKind, List<InjectedFrame>> injectedFrames = {
+    for (final kind in InjectedVideoKind.values) kind: <InjectedFrame>[],
+  };
+
+  /// Whether the camera graph is the injected one.
+  bool injectedCameraRunning = false;
+
+  /// Whether the screen graph is the injected one.
+  bool injectedScreenRunning = false;
+
+  @override
+  Future<NativeGraphStart> startInjectedVideoNative(
+    InjectedVideoKind kind, {
+    required VideoFormat format,
+    bool enabled = true,
+    bool muted = false,
+  }) async {
+    if (!injectedKinds.contains(kind)) {
+      return NativeGraphStart.unavailable;
+    }
+    startInjectedVideoCalls[kind] = startInjectedVideoCalls[kind]! + 1;
+    injectedFrames[kind]!.clear();
+    switch (kind) {
+      case InjectedVideoKind.camera:
+        injectedCameraRunning = true;
+        selectedCameraId = null;
+        cameraEnabled = enabled;
+        muteVideo = muted;
+        cameraRunning = enabled;
+        _lastNativeVideoFormat = format;
+        _lastVideoSurface = enabled
+            ? VideoSurface(
+                handle: 11,
+                width: format.width,
+                height: format.height,
+              )
+            : null;
+        _cameraFrameCount = 0;
+        _cameraLiveFrames = 0;
+      case InjectedVideoKind.screen:
+        injectedScreenRunning = true;
+        screenSending = true;
+        selectedScreenSourceId = null;
+        _lastScreenNativeFormat = format;
+        _lastScreenSurface = VideoSurface(
+          handle: 12,
+          width: format.width,
+          height: format.height,
+        );
+        _lastScreenUnavailableReason = null;
+    }
+    return NativeGraphStart.started;
+  }
+
+  @override
+  Future<bool> pushInjectedVideoFrameNative(
+    InjectedVideoKind kind, {
+    required Uint8List rgba,
+    required int width,
+    required int height,
+  }) async {
+    final running = switch (kind) {
+      InjectedVideoKind.camera => injectedCameraRunning && cameraRunning,
+      InjectedVideoKind.screen => injectedScreenRunning,
+    };
+    final format = switch (kind) {
+      InjectedVideoKind.camera => _lastNativeVideoFormat,
+      InjectedVideoKind.screen => _lastScreenNativeFormat,
+    };
+    if (!running ||
+        format == null ||
+        format.width != width ||
+        format.height != height ||
+        rgba.length != width * height * 4) {
+      return false;
+    }
+    injectedFrames[kind]!.add(
+      InjectedFrame(Uint8List.fromList(rgba), width, height),
+    );
+    if (kind == InjectedVideoKind.camera) {
+      _cameraFrameCount++;
+      if (!muteVideo && rgba.any((byte) => byte > 8)) {
+        _cameraLiveFrames++;
+      }
+    }
+    return true;
+  }
+
   /// Closes injected controllers. Tests only.
   Future<void> dispose() async {
     await captureController.close();
@@ -1279,4 +1418,19 @@ final class FakeCommunicationsPlatform extends FlutterAiCommunicationsPlatform {
     await _videoSurfaceOut.close();
     await _screenSurfaceOut.close();
   }
+}
+
+/// One frame an injected path took ([FakeCommunicationsPlatform.injectedFrames]).
+final class InjectedFrame {
+  /// Creates a record.
+  const InjectedFrame(this.rgba, this.width, this.height);
+
+  /// RGBA bytes, `width * height * 4`.
+  final Uint8List rgba;
+
+  /// Pixel width.
+  final int width;
+
+  /// Pixel height.
+  final int height;
 }

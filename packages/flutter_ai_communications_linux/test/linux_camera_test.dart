@@ -527,4 +527,15 @@ final class _RecordingCamera implements CameraBackend {
 
   @override
   Future<StillFrame?> captureStill() async => null;
+
+  @override
+  Future<NativeGraphStart> startInjected({
+    required VideoFormat format,
+    bool enabled = true,
+    bool muted = false,
+  }) async => NativeGraphStart.unavailable;
+
+  @override
+  Future<bool> pushInjectedFrame(Uint8List rgba, int width, int height) async =>
+      false;
 }

@@ -123,7 +123,7 @@ void main() {
 
   group('install in a debug build', () {
     test(
-      'lists the injected Endpoints and opens exactly four extensions',
+      'lists the injected Endpoints and opens exactly six extensions',
       () async {
         final handle = FacDebugHarness.installWith(
           manager,
@@ -137,6 +137,8 @@ void main() {
           registered.keys,
           unorderedEquals([
             'ext.fac.inject',
+            'ext.fac.injectCamera',
+            'ext.fac.injectScreen',
             'ext.fac.playback',
             'ext.fac.override',
             'ext.fac.info',
@@ -690,6 +692,8 @@ void main() {
         'capture': null,
         'render': null,
         'virtualOnly': true,
+        'injectedCamera': false,
+        'injectedScreen': false,
       });
 
       expect(await override({'capture': 'Mic', 'render': 'out'}), {'ok': true});

@@ -14,6 +14,8 @@ void main() {
 
   const captureName = 'Injected microphone (test)';
   const renderName = 'Injected output (silent, test)';
+  const cameraName = 'Injected camera (test)';
+  const screenName = 'Injected screen (test)';
   final injected = FacDebugEndpoints.catalog(
     captureName: captureName,
     renderName: renderName,
@@ -31,7 +33,8 @@ void main() {
   setUp(() {
     FlutterAiCommunicationsPlatform.debugReset();
     Session.teardownTimeout = Duration.zero;
-    platform = FakeCommunicationsPlatform();
+    platform = FakeCommunicationsPlatform()
+      ..injectedKinds = {InjectedVideoKind.camera, InjectedVideoKind.screen};
     FlutterAiCommunicationsPlatform.instance = platform;
     manager = CommunicationsManager(
       platform: platform,
@@ -45,6 +48,8 @@ void main() {
       options: const FacDebugOptions(
         captureName: captureName,
         renderName: renderName,
+        cameraName: cameraName,
+        screenName: screenName,
       ),
     )!;
   });
@@ -186,4 +191,76 @@ void main() {
       expect(store.endpoints.isEmpty, isTrue);
     },
   );
+
+  testWidgets('the camera menu lists the injected camera by the host name', (
+    tester,
+  ) async {
+    await pumpHarness(tester);
+    await tester.tap(find.byKey(const Key('lobby-enter')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.tap(find.byKey(const Key('lobby-join')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+
+    await tester.tap(find.byKey(const Key('camera-pick')));
+    await tester.pump();
+
+    expect(
+      find.byKey(const Key('camera-${FacDebugEndpoints.cameraId}')),
+      findsOneWidget,
+    );
+    expect(find.text(cameraName), findsWidgets);
+  });
+
+  testWidgets('the Share picker lists the injected screen, and sharing it '
+      'reaches no real source', (tester) async {
+    // The override selects the injected screen as the only one: the example's
+    // own flow (picker, then Share) then captures and asks for nothing real.
+    FacDebugHarness.uninstall();
+    FacDebugHarness.installWith(
+      manager,
+      debugMode: true,
+      register: (name, handler) {},
+      options: const FacDebugOptions(
+        captureName: captureName,
+        renderName: renderName,
+        cameraName: cameraName,
+        screenName: screenName,
+        override: FacEndpointOverride(injectedScreen: true),
+      ),
+    );
+    await pumpHarness(tester);
+    await tester.tap(find.byKey(const Key('lobby-enter')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.tap(find.byKey(const Key('lobby-join')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+    platform.deviceCalls.clear();
+
+    await tester.tap(find.byKey(const Key('screen-share')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final source = find.byKey(
+      const Key('screen-source-${FacDebugEndpoints.screenId}'),
+    );
+    expect(source, findsOneWidget);
+    expect(find.byKey(const Key('screen-source-display-0')), findsNothing);
+    expect(find.text(screenName), findsWidgets);
+    await tester.tap(source);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(manager.session?.isScreenSending, isTrue);
+    expect(platform.injectedScreenRunning, isTrue);
+    expect(platform.startScreenShareCalls, 0);
+    expect(platform.screenPermissionRequests, 0);
+    expect(platform.deviceCalls.where((c) => c != 'cameraCatalog'), isEmpty);
+
+    await tester.tap(find.byKey(const Key('screen-stop')));
+    await tester.pump();
+    await tester.pump();
+    expect(platform.injectedScreenRunning, isFalse);
+  });
 }

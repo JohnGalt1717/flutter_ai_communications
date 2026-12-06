@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 
@@ -57,4 +59,16 @@ abstract class CameraBackend {
 
   /// One JPEG/PNG grab of the camera Production path. Null when not feeding.
   Future<StillFrame?> captureStill() async => null;
+
+  /// Starts the Production video path with no camera behind it (ADR-0035). Only
+  /// a debug build of the native graph takes it; the default is unavailable.
+  Future<NativeGraphStart> startInjected({
+    required VideoFormat format,
+    bool enabled = true,
+    bool muted = false,
+  }) async => NativeGraphStart.unavailable;
+
+  /// Hands one RGBA frame to the injected path. False when it is not running.
+  Future<bool> pushInjectedFrame(Uint8List rgba, int width, int height) async =>
+      false;
 }

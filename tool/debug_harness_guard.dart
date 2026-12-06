@@ -1,6 +1,8 @@
-// Guard for the Debug harness (ADR-0035): the injected capture source, its
-// `ext.fac.*` extensions and `FakeCommunicationsPlatform` must exist only in
-// debug builds and tests, never in a release app.
+// Guard for the Debug harness (ADR-0035): the injected capture source, the
+// injected camera and screen sources, their `ext.fac.*` extensions and
+// `FakeCommunicationsPlatform` must exist only in debug builds and tests, never
+// in a release app. Every package's debug folder (`lib/src/debug/`) is covered,
+// not only the core package's (ADR-0036 F22).
 //
 //   dart tool/debug_harness_guard.dart source             static source check
 //   dart tool/debug_harness_guard.dart selftest           proves the check fails on bad trees
@@ -20,6 +22,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+/// The core package's debug folder and entry: the one the host installs from.
 const debugFolder = 'packages/flutter_ai_communications/lib/src/debug/';
 const debugLibrary = 'packages/flutter_ai_communications/lib/debug.dart';
 const hostFile = 'example/lib/main.dart';
@@ -37,6 +40,7 @@ const forwardingFile = '${debugFolder}forwarding_platform.dart';
 /// source check, so a newly added platform member cannot default to forwarding.
 const forwardedMembers = {
   'platformName',
+  'injectedVideoKinds',
   'observesCapabilitiesAfterStart',
   'lastNativeFormats',
   'stopNative',
@@ -61,12 +65,56 @@ const forwardedMembers = {
   'lastScreenNativeFormat',
   'lastScreenUnavailableReason',
 };
+
+/// Adapter files that carry the debug-build-only native entry of the injected
+/// video seam (ADR-0035): each seam marker string in them must sit behind an
+/// `if (!kDebugMode)` return, so a release or profile AOT build drops it and
+/// the marker scan proves it.
+const dartSeamFiles = [
+  'packages/flutter_ai_communications_linux/lib/src/camera_channel.dart',
+  'packages/flutter_ai_communications_linux/lib/src/screen_channel.dart',
+];
+
+/// Native files with the same entry. Every seam token in them must sit inside
+/// an `#ifndef NDEBUG` region: Flutter's plugin build defines NDEBUG for the
+/// profile and release configurations, so those builds do not contain it.
+const nativeSeamFiles = [
+  'packages/flutter_ai_communications_linux/linux/camera_graph.h',
+  'packages/flutter_ai_communications_linux/linux/camera_graph.cc',
+  'packages/flutter_ai_communications_linux/linux/screen_graph.h',
+  'packages/flutter_ai_communications_linux/linux/screen_graph.cc',
+  'packages/flutter_ai_communications_linux/linux/'
+      'flutter_ai_communications_linux_plugin.cc',
+];
+
+/// A second package's debug folder and entry, for the guard's self test.
+const linuxFolder = 'packages/flutter_ai_communications_linux/lib/src/debug';
+const linuxLibrary = 'packages/flutter_ai_communications_linux/lib/debug.dart';
+
+/// The channel names and tokens of the injected video seam.
+const seamTokens = [
+  'startInjectedCameraNative',
+  'startInjectedScreenNative',
+  'pushInjectedFrameNative',
+];
+const nativeSeamTokens = [
+  ...seamTokens,
+  'StartInjected',
+  'PushInjected',
+  'injected_',
+];
 const exampleDir = 'example';
 const examplePubspecName = 'flutter_ai_communications_example';
 
 /// Strings every release build holds, so a clean marker count is not a read
 /// of an empty or stripped file. Each is a class the example links.
 const releaseControls = ['CommunicationsManager', 'StartReady'];
+
+/// The Linux plugin's own library holds the injected video entry only in a
+/// debug build. It is searched with the same markers, with a control string
+/// every build of it holds (its channel name).
+const pluginLibrary = 'lib/libflutter_ai_communications_linux_plugin.so';
+const pluginControl = 'flutter_ai_communications/methods';
 
 /// A Dart `main` return value is not the process exit code, so exit explicitly.
 Future<void> main(List<String> args) async {
@@ -203,7 +251,27 @@ bool _isTest(String path) =>
     path.startsWith('integration_test/') ||
     path.contains('/integration_test/');
 
-bool _inDebugFolder(String path) => path.startsWith(debugFolder);
+final _debugFolderPattern = RegExp(r'^(packages/[A-Za-z0-9_]+)/lib/src/debug/');
+final _debugLibraryPattern = RegExp(
+  r'^(packages/[A-Za-z0-9_]+)/lib/debug\.dart$',
+);
+final _anyDebugDirPattern = RegExp(
+  r'^(packages/[A-Za-z0-9_]+)/lib/(?:.*/)?debug/',
+);
+
+/// Whether [path] is in some package's debug folder (`lib/src/debug/`).
+bool _inDebugFolder(String path) => _debugFolderPattern.hasMatch(path);
+
+/// The package (`packages/<name>`) whose debug folder holds [path], or null.
+String? _folderOwner(String path) =>
+    _debugFolderPattern.firstMatch(path)?.group(1);
+
+/// The package whose debug entry [path] is, or null.
+String? _libraryOwner(String path) =>
+    _debugLibraryPattern.firstMatch(path)?.group(1);
+
+/// Whether [path] is some package's debug entry (`lib/debug.dart`).
+bool _isDebugLibrary(String path) => _libraryOwner(path) != null;
 
 /// The repository path a URI in [from] resolves to, or null when it names a
 /// package this repository does not hold.
@@ -272,39 +340,72 @@ List<String> checkSource(Directory root) {
     for (final f in files) f: File('${root.path}/$f').readAsStringSync(),
   };
 
-  // 1. Who imports the debug library or folder.
+  // 1. Who imports a debug library or folder: only the example (the host), a
+  // test, and a package's own debug entry for its own folder.
   final importers = <String>[];
-  for (final f in files.where((f) => !_inDebugFolder(f))) {
+  for (final f in files) {
+    final inFolder = _inDebugFolder(f);
     for (final m in _directive.allMatches(text[f]!)) {
       final target = _resolve(f, m.group(1)!);
-      if (target == debugLibrary ||
-          (target?.startsWith(debugFolder) ?? false)) {
-        importers.add(f);
-        break;
+      if (target == null ||
+          !(_isDebugLibrary(target) || _inDebugFolder(target))) {
+        continue;
       }
-    }
-  }
-  for (final f in importers) {
-    final allowed = f == debugLibrary || f == hostFile || _isTest(f);
-    if (!allowed) {
-      findings.add(
-        '$f imports the debug library; only $debugLibrary, $hostFile and '
-        'tests may',
-      );
+      final owner = _libraryOwner(target) ?? _folderOwner(target);
+      if (inFolder) {
+        // A debug folder reaches its own folder and nothing else of the kind.
+        if (_folderOwner(f) != owner || _isDebugLibrary(target)) {
+          findings.add(
+            '$f imports the debug code of another package or its entry; a '
+            'debug folder may import only its own folder',
+          );
+        }
+        continue;
+      }
+      importers.add(f);
+      final allowed =
+          f == hostFile ||
+          _isTest(f) ||
+          (_libraryOwner(f) == owner && _inDebugFolder(target));
+      if (!allowed) {
+        findings.add(
+          '$f imports the debug library; only $debugLibrary (and a package\'s '
+          'own debug entry, for its own folder), $hostFile and tests may',
+        );
+      }
+      break;
     }
   }
   if (!importers.contains(hostFile)) {
     findings.add('$hostFile must import the debug library (the one host call)');
+  }
+  // One debug folder per package, in the one place, with its own entry.
+  final folderOwners = {for (final f in files) ?_folderOwner(f)};
+  for (final f in files) {
+    if (_anyDebugDirPattern.hasMatch(f) && !_inDebugFolder(f)) {
+      findings.add(
+        '$f is in a debug folder that is not the package\'s one debug '
+        'folder lib/src/debug/',
+      );
+    }
+  }
+  for (final owner in folderOwners) {
+    if (!text.containsKey('$owner/lib/debug.dart')) {
+      findings.add(
+        '$owner has a debug folder but no lib/debug.dart: a debug folder is '
+        'exported only from its own package\'s debug entry',
+      );
+    }
   }
 
   // 2. The one install call, under kDebugMode on its own line.
   for (final f in files.where((f) => !_inDebugFolder(f) && !_isTest(f))) {
     final source = text[f]!;
     final names = RegExp(
-      r'FacDebug|FacEndpointOverride|FacInject|InjectedCaptureSource|PlaybackTap|'
-      r'DebugEndpointPlatform|ext\.fac\.',
+      r'FacDebug|FacEndpointOverride|FacInject|FacVideo|InjectedCaptureSource|'
+      r'InjectedVideoSource|PlaybackTap|DebugEndpointPlatform|ext\.fac\.',
     ).hasMatch(source);
-    if (names && f != hostFile && f != debugLibrary) {
+    if (names && f != hostFile && !_isDebugLibrary(f)) {
       findings.add('$f names the Debug harness outside $hostFile');
     }
   }
@@ -452,18 +553,18 @@ List<String> checkSource(Directory root) {
     }
   }
 
-  // 4. debug.dart is exports of the folder and nothing else.
-  final library = text[debugLibrary];
-  if (library == null) {
+  // 4. Every debug.dart is exports of its package's folder and nothing else.
+  if (text[debugLibrary] == null) {
     findings.add('$debugLibrary is missing');
-  } else {
-    for (final line in library.split('\n')) {
+  }
+  for (final f in files.where(_isDebugLibrary)) {
+    for (final line in text[f]!.split('\n')) {
       final t = line.trim();
       if (t.isEmpty || t.startsWith('//') || t == 'library;') {
         continue;
       }
       if (!RegExp(r"^export 'src/debug/[a-z_]+\.dart';$").hasMatch(t)) {
-        findings.add('$debugLibrary has a line that is not a debug export: $t');
+        findings.add('$f has a line that is not a debug export: $t');
       }
     }
   }
@@ -498,7 +599,9 @@ List<String> checkSource(Directory root) {
   // 6. Every marker is real: it occurs in the harness or the fake.
   final owners = StringBuffer(folderText);
   for (final f in files) {
-    if (f == debugLibrary || f.startsWith(testSupportLib)) {
+    if (_isDebugLibrary(f) ||
+        f.startsWith(testSupportLib) ||
+        dartSeamFiles.contains(f)) {
       owners.writeln(text[f]);
     }
   }
@@ -507,6 +610,78 @@ List<String> checkSource(Directory root) {
       findings.add(
         'marker "$marker" occurs in no harness or test_support source: remove it',
       );
+    }
+  }
+
+  // 7. The injected video seam in the adapters is debug-build only: Dart
+  // behind `if (!kDebugMode)`, native behind `#ifndef NDEBUG`.
+  for (final f in dartSeamFiles) {
+    final source = text[f];
+    if (source == null) {
+      findings.add('cannot read seam file $f');
+      continue;
+    }
+    for (final token in seamTokens) {
+      if (!markers.contains(token)) {
+        findings.add('seam string "$token" is not in $markersPath');
+      }
+      var from = 0;
+      while (true) {
+        final at = source.indexOf(token, from);
+        if (at < 0) {
+          break;
+        }
+        from = at + token.length;
+        final before = source.substring(at < 600 ? 0 : at - 600, at);
+        if (!before.contains('if (!kDebugMode)')) {
+          findings.add(
+            '$f uses "$token" with no `if (!kDebugMode)` return before it: a '
+            'release build would carry the injected video entry',
+          );
+        }
+      }
+    }
+  }
+  for (final f in nativeSeamFiles) {
+    final path = File('${root.path}/$f');
+    if (!path.existsSync()) {
+      findings.add('cannot read native seam file $f');
+      continue;
+    }
+    findings.addAll(_checkNdebugRegions(f, path.readAsStringSync()));
+  }
+  return findings;
+}
+
+/// Every seam token in [source] must be on a line inside an `#ifndef NDEBUG`
+/// region (the `#else` side of one does not count).
+List<String> _checkNdebugRegions(String name, String source) {
+  final findings = <String>[];
+  final stack = <bool>[];
+  final lines = source.split('\n');
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    final t = line.trim();
+    if (t.startsWith('#if')) {
+      stack.add(RegExp(r'^#ifndef\s+NDEBUG\b').hasMatch(t));
+    } else if (t.startsWith('#else') || t.startsWith('#elif')) {
+      if (stack.isNotEmpty) {
+        stack[stack.length - 1] = false;
+      }
+    } else if (t.startsWith('#endif')) {
+      if (stack.isNotEmpty) {
+        stack.removeLast();
+      }
+    } else {
+      for (final token in nativeSeamTokens) {
+        if (line.contains(token) && !stack.contains(true)) {
+          findings.add(
+            '$name:${i + 1} uses "$token" outside `#ifndef NDEBUG`: a profile '
+            'or release build of the plugin would carry the injected video '
+            'entry',
+          );
+        }
+      }
     }
   }
   return findings;
@@ -607,10 +782,31 @@ Future<List<String>> checkAot(
   if (!app.existsSync()) {
     return ['$mode output has no lib/libapp.so (the AOT snapshot)'];
   }
+  final plugin = File('${bundle.path}/$pluginLibrary');
+  if (!plugin.existsSync()) {
+    return [
+      '$mode output has no $pluginLibrary (the native seam cannot be '
+          'searched)',
+    ];
+  }
   final haystacks = {
     'lib/libapp.so': _latin1(app),
     if (runner.existsSync()) examplePubspecName: _latin1(runner),
+    pluginLibrary: _latin1(plugin),
   };
+  final pluginControlCount = countOccurrences(
+    haystacks[pluginLibrary]!,
+    pluginControl,
+  );
+  stdout.writeln(
+    'control $pluginControl in $pluginLibrary: $pluginControlCount',
+  );
+  if (pluginControlCount == 0) {
+    findings.add(
+      'control "$pluginControl" is not in the $mode plugin library: the '
+      'native search cannot be trusted',
+    );
+  }
   for (final control in releaseControls) {
     final found = countOccurrences(haystacks['lib/libapp.so']!, control);
     stdout.writeln('control $control in libapp.so: $found');
@@ -662,11 +858,24 @@ Future<List<String>> checkCanary(
   final haystack = _latin1(kernel);
   // A marker the harness sources hold must be in the debug kernel.
   final harness = StringBuffer();
-  for (final entity in Directory(
-    '${root.path}/$debugFolder',
-  ).listSync(recursive: true, followLinks: false)) {
-    if (entity is File && entity.path.endsWith('.dart')) {
-      harness.writeln(entity.readAsStringSync());
+  for (final f in dartFiles(root).where(_inDebugFolder)) {
+    harness.writeln(File('${root.path}/$f').readAsStringSync());
+  }
+  // The debug plugin must hold the native entry the release plugin lacks.
+  final plugin = File('${bundle!.path}/$pluginLibrary');
+  if (!plugin.existsSync()) {
+    findings.add('canary: no $pluginLibrary in the debug bundle');
+  } else {
+    final text = _latin1(plugin);
+    for (final token in seamTokens) {
+      final found = countOccurrences(text, token);
+      stdout.writeln('canary seam $token in debug plugin: $found');
+      if (found == 0) {
+        findings.add(
+          'canary: "$token" is not in the debug plugin library, so a clean '
+          'release plugin search proves nothing',
+        );
+      }
     }
   }
   var checked = 0;
@@ -695,7 +904,41 @@ List<String> selfTest() {
   final temp = Directory.systemTemp.createTempSync('fac-guard-selftest');
   try {
     final good = {
-      markersPath: '# markers\next.fac.inject\nFacDebugHarness\n',
+      markersPath:
+          '# markers\next.fac.inject\nFacDebugHarness\nLinuxDebugThing\n'
+          '${seamTokens.join('\n')}\n',
+      // A second package's debug folder and entry (ADR-0036 F22).
+      '$linuxFolder/thing.dart': 'class LinuxDebugThing {}\n',
+      linuxLibrary: "library;\n\nexport 'src/debug/thing.dart';\n",
+      // The seam in the adapter: Dart behind kDebugMode, native behind NDEBUG.
+      dartSeamFiles[0]: '''
+Future<void> a() async {
+  if (!kDebugMode) {
+    return;
+  }
+  await m.invokeMethod('startInjectedCameraNative');
+  await m.invokeMethod('pushInjectedFrameNative');
+}
+''',
+      dartSeamFiles[1]: '''
+Future<void> b() async {
+  if (!kDebugMode) {
+    return;
+  }
+  await m.invokeMethod('startInjectedScreenNative');
+}
+''',
+      nativeSeamFiles[0]: '#ifndef NDEBUG\n  bool StartInjected();\n  bool injected_;\n#endif\n',
+      nativeSeamFiles[1]: '#ifndef NDEBUG\nbool G::StartInjected() { return injected_; }\n#endif\n',
+      nativeSeamFiles[2]: '#ifndef NDEBUG\n  bool PushInjected();\n#endif\n',
+      nativeSeamFiles[3]: '#ifndef NDEBUG\nbool S::PushInjected() { return injected_; }\n#endif\nint other;\n',
+      nativeSeamFiles[4]: '''
+#ifndef NDEBUG
+  } else if (strcmp(method, "startInjectedCameraNative") == 0) {
+  } else if (strcmp(method, "startInjectedScreenNative") == 0) {
+  } else if (strcmp(method, "pushInjectedFrameNative") == 0) {
+#endif
+''',
       '${debugFolder}fac_debug_harness.dart': '''
 abstract final class FacDebugHarness {
   static void install(
@@ -797,10 +1040,17 @@ abstract class ForwardingPlatform {
       }
     }
 
-    void expectFinding(String name, Map<String, String> change, String part) {
+    void expectFinding(
+      String name,
+      Map<String, String> change,
+      String part, {
+      List<String> remove = const [],
+    }) {
       final copy = Directory.systemTemp.createTempSync('fac-guard-case');
       try {
-        for (final entry in {...good, ...change}.entries) {
+        final tree = {...good, ...change}
+          ..removeWhere((k, _) => remove.contains(k));
+        for (final entry in tree.entries) {
           final file = File('${copy.path}/${entry.key}');
           file.parent.createSync(recursive: true);
           file.writeAsStringSync(entry.value);
@@ -996,6 +1246,77 @@ abstract final class FacDebugHarness {
       'packages/flutter_ai_communications/lib/other.dart':
           'final h = FacDebugHarness;\n',
     }, 'names the Debug harness');
+
+    // F22: the check covers every package's debug folder, not the core's only.
+    expectFinding('a banned define in a second package folder', {
+      '$linuxFolder/extra.dart':
+          "const on = bool.fromEnvironment('FAC_DEBUG');\n",
+    }, 'fromEnvironment');
+    expectFinding('a profile-mode inversion in a second package folder', {
+      '$linuxFolder/extra.dart': 'final x = kReleaseMode;\n',
+    }, 'kReleaseMode');
+    expectFinding('an extension in a second package folder that is no marker', {
+      '$linuxFolder/extra.dart': "const name = 'ext.fac.linuxOther';\n",
+    }, 'ext.fac.linuxOther');
+    expectFinding(
+      'a second package folder with no debug entry',
+      {},
+      'has a debug folder but no lib/debug.dart',
+      remove: [linuxLibrary],
+    );
+    expectFinding('a second package entry with logic', {
+      linuxLibrary:
+          "library;\nexport 'src/debug/thing.dart';\nvoid leak() {}\n",
+    }, 'not a debug export');
+    expectFinding('a release file of a second package importing its folder', {
+      'packages/flutter_ai_communications_linux/lib/other.dart':
+          "import 'src/debug/thing.dart';\n",
+    }, 'imports the debug library');
+    expectFinding('a release file importing a second package entry', {
+      'packages/flutter_ai_communications/lib/other.dart':
+          "import 'package:flutter_ai_communications_linux/debug.dart';\n",
+    }, 'imports the debug library');
+    expectFinding('one package entry exporting another package folder', {
+      linuxLibrary: "library;\nexport 'package:flutter_ai_communications/src/debug/fac_debug_harness.dart';\n",
+    }, 'not a debug export');
+    expectFinding('a second package entry importing the core folder', {
+      linuxLibrary:
+          "library;\nimport 'package:flutter_ai_communications/debug.dart';\n",
+    }, 'imports the debug library');
+    expectFinding('a folder importing another package\'s entry', {
+      '$linuxFolder/extra.dart':
+          "import 'package:flutter_ai_communications/debug.dart';\n",
+    }, 'imports the debug code of another package');
+    expectFinding('a debug folder in the wrong place', {
+      'packages/flutter_ai_communications_linux/lib/ui/debug/panel.dart':
+          'class Panel {}\n',
+    }, 'not the package\'s one debug folder');
+    expectFinding('the harness named in a second package release file', {
+      'packages/flutter_ai_communications_linux/lib/other.dart':
+          'final h = InjectedVideoSource;\n',
+    }, 'names the Debug harness');
+    expectFinding('a marker owned by nothing in a second package', {
+      markersPath: '${good[markersPath]}NoSuchLinuxMarker\n',
+    }, 'NoSuchLinuxMarker');
+    // The injected video seam in the adapters.
+    expectFinding('an injected channel name with no kDebugMode return', {
+      dartSeamFiles[0]: '''
+Future<void> a() async {
+  await m.invokeMethod('startInjectedCameraNative');
+  await m.invokeMethod('pushInjectedFrameNative');
+}
+''',
+    }, 'no `if (!kDebugMode)` return');
+    expectFinding('an injected native token outside NDEBUG', {
+      nativeSeamFiles[1]: 'bool G::StartInjected() { return injected_; }\n',
+    }, 'outside `#ifndef NDEBUG`');
+    expectFinding('an injected native token in the #else of NDEBUG', {
+      nativeSeamFiles[1]: '#ifndef NDEBUG\n#else\nbool G::PushInjected() { return 1; }\n#endif\n',
+    }, 'outside `#ifndef NDEBUG`');
+    expectFinding('a seam channel name that is no marker', {
+      markersPath:
+          '# markers\next.fac.inject\nFacDebugHarness\nLinuxDebugThing\n',
+    }, 'is not in $markersPath');
 
     // The process exit code is the guard's output. A Dart `main` return value
     // is not one, so prove a bad tree exits 1 and the good tree exits 0.

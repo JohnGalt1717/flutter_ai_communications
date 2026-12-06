@@ -1,4 +1,7 @@
+import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
+
 import 'fac_endpoint_override.dart';
+import 'video_frames.dart' show hardMaxFrameHeight, hardMaxFrameWidth;
 
 /// What a host may configure on the Debug harness (ADR-0035).
 ///
@@ -11,6 +14,10 @@ final class FacDebugOptions {
     this.injectDirectory,
     this.captureName,
     this.renderName,
+    this.cameraName,
+    this.screenName,
+    this.cameraFormat = defaultCameraFormat,
+    this.screenFormat = defaultScreenFormat,
     this.override,
     this.lockOverride = false,
     this.tapRealSessions = false,
@@ -59,6 +66,21 @@ final class FacDebugOptions {
   /// Ceiling no option can raise: bytes per `ext.fac.playback` call.
   static const hardMaxPlaybackBytes = 1024 * 1024;
 
+  /// Size and rate of the injected camera path when the Session asks for none
+  /// the harness can serve: 640×360 at 10 fps. Frames are small by design.
+  static const defaultCameraFormat = VideoFormat(
+    width: 640,
+    height: 360,
+    frameRate: 10,
+  );
+
+  /// Size and rate of the injected screen path: 960×540 at 5 fps.
+  static const defaultScreenFormat = VideoFormat(
+    width: 960,
+    height: 540,
+    frameRate: 5,
+  );
+
   /// A host-side switch that can only turn the harness off in a debug build.
   /// False registers nothing. True never enables a non-debug build.
   final bool enabled;
@@ -73,6 +95,22 @@ final class FacDebugOptions {
 
   /// Display name of the silent output Endpoint, or null for its id.
   final String? renderName;
+
+  /// Display name of the injected camera in the Camera catalog, or null for
+  /// its id (ADR-0005: the library holds no display text).
+  final String? cameraName;
+
+  /// Display name of the injected screen in the Screen source catalog, or null
+  /// for its id.
+  final String? screenName;
+
+  /// The injected camera path's size and rate when the Session asks for none.
+  /// Held to the hard frame limits and to 1 up to 30 fps.
+  final VideoFormat cameraFormat;
+
+  /// The injected screen path's size and rate. Held to the hard frame limits
+  /// and to 1 up to 30 fps.
+  final VideoFormat screenFormat;
 
   /// The Endpoint override in force from install on, or null for none.
   final FacEndpointOverride? override;
@@ -123,6 +161,18 @@ final class FacDebugOptions {
       : maxQueued > hardMaxQueued
       ? hardMaxQueued
       : maxQueued;
+
+  /// [cameraFormat] held to the hard frame limits and the frame-rate range.
+  VideoFormat get effectiveCameraFormat => _held(cameraFormat);
+
+  /// [screenFormat] held to the hard frame limits and the frame-rate range.
+  VideoFormat get effectiveScreenFormat => _held(screenFormat);
+
+  static VideoFormat _held(VideoFormat format) => VideoFormat(
+    width: format.width.clamp(1, hardMaxFrameWidth),
+    height: format.height.clamp(1, hardMaxFrameHeight),
+    frameRate: format.frameRate.clamp(1, 30),
+  );
 
   /// [maxCallsPerSecond] inside 1 and [hardMaxCallsPerSecond].
   int get effectiveMaxCallsPerSecond =>

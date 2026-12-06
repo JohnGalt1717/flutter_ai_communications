@@ -54,6 +54,17 @@ class CameraGraph {
                       uint32_t* width,
                       uint32_t* height,
                       GError** error);
+#ifndef NDEBUG
+  // Debug builds only (the Debug harness, ADR-0035): the graph runs with no
+  // camera behind it. No V4L2 node is opened. Frames come from PushInjected
+  // and then take the same Video processor, texture and stats path.
+  FlValue* StartInjected(int width,
+                         int height,
+                         int frame_rate,
+                         bool enabled,
+                         bool muted);
+  bool PushInjected(const uint8_t* rgba, int width, int height);
+#endif
 
  private:
   void StopCapture();
@@ -87,6 +98,10 @@ class CameraGraph {
   std::atomic<bool> muted_{false};
   std::atomic<bool> enabled_{true};
   std::atomic<bool> marks_allowed_{true};
+#ifndef NDEBUG
+  // The graph is the injected one: StartCapture must never open a device.
+  std::atomic<bool> injected_{false};
+#endif
   std::atomic<bool> mark_pending_{false};
   std::atomic<uint64_t> texture_epoch_{0};
   std::atomic<int64_t> frame_count_{0};

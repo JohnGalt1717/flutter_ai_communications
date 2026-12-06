@@ -289,7 +289,7 @@ A debug-only choice of capture and render Endpoint, by id or exact name, taken a
 _Avoid_: forced route, device pin, preference override
 
 **Debug harness**:
-The debug-build-only library a host or example installs on the Communications manager to add the Injected Endpoints and open its VM service extensions (`ext.fac.*`). Compiled behind `kDebugMode` only, never profile or release, enabled by nothing but that mode and the host's own call; a release build must contain none of its symbols or strings (ADR-0035).
+The debug-build-only library a host or example installs on the Communications manager to add the Injected Endpoints, the Injected camera source and the Injected screen source and open its VM service extensions (`ext.fac.*`). Compiled behind `kDebugMode` only, never profile or release, enabled by nothing but that mode and the host's own call; a release build must contain none of its symbols or strings (ADR-0035).
 _Avoid_: test hook, backdoor, dev mode, debug panel (the harness has no UI)
 
 ### Media plane
@@ -347,11 +347,11 @@ The audio track a Peer link sends for system audio on screen send. It is never m
 _Avoid_: system audio stream, desktop audio, mixed audio
 
 **Injected camera source**:
-A debug-only source at the head of the camera Production video path: frames from a file in the Debug harness directory or a generated pattern that carries a frame counter, in place of the camera. Everything after it is real: Video processor, Video surface, Still, and the Send track on every Peer link.
+A debug-only source at the head of the camera Production video path: a PNG or raw RGBA frame from inline data or a file in the Debug harness directory, or a generated pattern that carries a 16-bit frame counter, in place of the camera. It is one Camera Endpoint, `fac-debug-injected-camera`, in the normal Camera catalog (named by the host), chosen by Camera preference, `start(cameraId:)`, the camera pick, or the Endpoint override's `injectedCamera`; a Session or Camera preview on it opens no camera. Everything after it is real: Video processor, Video surface, Still, and the Send track on every Peer link.
 _Avoid_: fake camera, virtual camera (that is an OS device), test pattern (as the type name)
 
 **Injected screen source**:
-The same for the screen-send Production video path. It runs no OS picker and no screen-recording permission; those stay human or OS-sheet checks.
+The same for the screen-send Production video path, as one Screen source, `fac-debug-injected-screen`, in the normal Screen source catalog. Sharing it, or running virtual-only or the Endpoint override's `injectedScreen`, captures no display, runs no OS picker, asks for no screen-recording permission, draws no Share frame and opens no system-audio capture; those stay human or OS-sheet checks. It has no Screen pick thumb.
 _Avoid_: fake screen, virtual display
 
 **Synthetic endpoint event**:

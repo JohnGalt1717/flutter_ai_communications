@@ -618,7 +618,7 @@ final class Session {
       return const ScreenShareBlocked();
     }
     try {
-      final permission = await _platform.requestScreenPermission();
+      final permission = await _platform.requestScreenPermissionFor(sourceId);
       if (permission == ScreenPermission.denied) {
         await _clearScreenSend(reason: 'denied');
         return const ScreenShareDenied();

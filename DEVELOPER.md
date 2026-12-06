@@ -94,14 +94,16 @@ human rows: `.agents/workflows/interactive-ios-macos.md`.
 
 ## Debug harness (ADR-0035)
 
-Debug builds only. The example installs it with `if (kDebugMode) FacDebugHarness.install(manager, options: ...)`. It adds the injected microphone and silent output to the Endpoint catalog (`fac-debug-injected-in` and `-out`) and opens four VM service extensions, reachable through `flutter_agent_lens` (`connection`):
+Debug builds only. The example installs it with `if (kDebugMode) FacDebugHarness.install(manager, options: ...)`. It adds the injected microphone and silent output to the Endpoint catalog (`fac-debug-injected-in` and `-out`), the injected camera to the Camera catalog (`fac-debug-injected-camera`) and the injected screen to the Screen source catalog (`fac-debug-injected-screen`), where the adapter supports them (Linux and the fake today), and opens six VM service extensions, reachable through `flutter_agent_lens` (`connection`):
 
 | Extension | Does |
 | --- | --- |
 | `ext.fac.info` | State: Session, virtual or real, queue, playback record size, override. |
 | `ext.fac.inject` | `data=<base64 PCM>` (optionally `kind=wav`) or `file=<name.wav\|name.pcm>` in the configured directory. |
+| `ext.fac.injectCamera` | `data=<base64 PNG>` (or `kind=rgba width=<n> height=<n>`) or `file=<name.png\|name.rgba>` in the configured directory: the injected camera's frame. `clear=true` goes back to the counter test pattern. |
+| `ext.fac.injectScreen` | The same for the injected screen. |
 | `ext.fac.playback` | `offset=<n> max=<n>` reads what the Session played; `clear=true`. |
-| `ext.fac.override` | `virtualOnly=true`, `capture=<id or name> render=<id or name>`, or `clear=true`. |
+| `ext.fac.override` | `virtualOnly=true`, `capture=<id or name> render=<id or name>`, `injectedCamera=true`, `injectedScreen=true`, or `clear=true`. `injectedScreen=true` makes a screen share on a real host capture nothing real. |
 
 `dart tool/debug_harness_guard.dart source` checks the sources in seconds; `release` and `profile` build the example for Linux in that mode and search the AOT output for `tool/debug_harness_markers.txt`; `canary` needs the debug build. Linux runner check: [`.agents/workflows/debug-harness-linux-check.md`](.agents/workflows/debug-harness-linux-check.md).
 

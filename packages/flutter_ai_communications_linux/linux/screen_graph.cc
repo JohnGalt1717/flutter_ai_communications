@@ -560,6 +560,9 @@ FlValue* ScreenGraph::Start(const std::string& source_id, bool, bool cursor,
 }
 
 void ScreenGraph::Stop() {
+#ifndef NDEBUG
+  injected_.store(false);
+#endif
   running_ = false;
   texture_epoch_.fetch_add(1);
   pw_mark_pending_.store(false);
@@ -1108,8 +1111,11 @@ gboolean ScreenGraph::CopyPixels(const uint8_t** buffer, uint32_t* width,
       return TRUE;
     }
   }
-  if (!running_.load() || front_.empty() || send_width_ < 1 ||
-      send_height_ < 1) {
+  bool feeding = running_.load();
+#ifndef NDEBUG
+  feeding = feeding || injected_.load();
+#endif
+  if (!feeding || front_.empty() || send_width_ < 1 || send_height_ < 1) {
     if (error != nullptr) {
       *error = g_error_new(G_IO_ERROR, G_IO_ERROR_FAILED, "no frame");
     }
@@ -1595,3 +1601,58 @@ bool ScreenGraph::StartPortal(FlMethodCall* pending, bool cursor, bool motion) {
   });
   return true;
 }
+
+#ifndef NDEBUG
+FlValue* ScreenGraph::StartInjected(int width, int height, int frame_rate) {
+  // Whatever ran before stops first. Stop() resets the injected flag, so it is
+  // raised only after, and nothing below opens a display, a portal or PipeWire.
+  Stop();
+  FlValue* result = fl_value_new_map();
+  EnsureTexture();
+  if (texture_id_ < 0 || width < 1 || height < 1 || width > 1920 ||
+      height > 1080) {
+    fl_value_set_string_take(result, "status",
+                             fl_value_new_string(texture_id_ < 0
+                                                     ? "failed"
+                                                     : "unavailable"));
+    return result;
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    send_width_ = width;
+    send_height_ = height;
+    front_.assign(static_cast<size_t>(width) * height * 4, 0);
+    for (size_t i = 3; i < front_.size(); i += 4) {
+      front_[i] = 255;
+    }
+    injected_.store(true);
+  }
+  RequestTextureMark();
+  fl_value_set_string_take(result, "status", fl_value_new_string("started"));
+  fl_value_set_string_take(result, "textureId", fl_value_new_int(texture_id_));
+  fl_value_set_string_take(result, "width", fl_value_new_int(send_width_));
+  fl_value_set_string_take(result, "height", fl_value_new_int(send_height_));
+  fl_value_set_string_take(result, "frameRate",
+                           fl_value_new_int(frame_rate > 0 ? frame_rate : 5));
+  return result;
+}
+
+bool ScreenGraph::PushInjected(const uint8_t* rgba, int width, int height) {
+  if (!injected_.load() || rgba == nullptr || width < 1 || height < 1) {
+    return false;
+  }
+  const size_t bytes = static_cast<size_t>(width) * height * 4;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!injected_.load() || width != send_width_ || height != send_height_) {
+      return false;
+    }
+    front_.assign(rgba, rgba + bytes);
+    for (size_t i = 3; i < bytes; i += 4) {
+      front_[i] = 255;
+    }
+  }
+  RequestTextureMark();
+  return true;
+}
+#endif  // NDEBUG
