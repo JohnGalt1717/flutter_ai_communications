@@ -6,6 +6,7 @@ import 'package:flutter_ai_communications_test_support/flutter_ai_communications
 import 'package:flutter_ai_communications_web/src/media_devices_source.dart';
 import 'package:flutter_ai_communications_web/src/web_catalog_platform.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 
 /// `navigator.mediaDevices` without a browser. `listens` and `cancels` count
 /// the `addEventListener` and `removeEventListener` calls the real source
@@ -28,10 +29,31 @@ final class _FakeMediaDevices implements MediaDevicesSource {
   @override
   Stream<void> get deviceChanges => _changes.stream;
 
+  /// Reads that finish when the test says so, taken one per call in order
+  /// before `gate` and `enumerateError` apply. Each read sees the device list
+  /// of the moment it started.
+  final script = <_ScriptedRead>[];
+
+  /// Starts a read the test finishes later, with the devices as they are now.
+  _ScriptedRead scriptRead() {
+    final read = _ScriptedRead();
+    script.add(read);
+    return read;
+  }
+
   @override
   Future<List<WebMediaDevice>> enumerateDevices() async {
     enumerateCalls++;
     final read = List<WebMediaDevice>.of(devices);
+    if (script.isNotEmpty) {
+      final scripted = script.removeAt(0);
+      await scripted._done.future;
+      final failure = scripted._error;
+      if (failure != null) {
+        throw failure;
+      }
+      return read;
+    }
     final wait = gate;
     if (wait != null) {
       await wait.future;
@@ -47,6 +69,21 @@ final class _FakeMediaDevices implements MediaDevicesSource {
   void fire() => _changes.add(null);
 
   Future<void> close() => _changes.close();
+}
+
+/// One `enumerateDevices` call the test finishes by hand.
+final class _ScriptedRead {
+  final Completer<void> _done = Completer<void>();
+  Object? _error;
+
+  /// The browser answers with the devices the read started with.
+  void succeed() => _done.complete();
+
+  /// The browser rejects the read.
+  void fail(Object error) {
+    _error = error;
+    _done.complete();
+  }
 }
 
 /// A subclass that holds and releases the watch the way the audio graph does.
@@ -319,6 +356,175 @@ void main() {
         await source.close();
       },
     );
+
+    test('an older read that finished first is pushed when the newer read '
+        'then fails', () async {
+      final source = _FakeMediaDevices(_labeled);
+      final platform = WebCatalogPlatform(source);
+      final seen = <List<Endpoint>>[];
+      final errors = <Object>[];
+      final subscription = platform.endpointCatalog.listen(
+        seen.add,
+        onError: errors.add,
+      );
+      await _settle();
+      seen.clear();
+
+      // devicechange A reads an empty list; devicechange B starts a newer
+      // read; A answers first, then B is rejected.
+      source.devices = const [];
+      final older = source.scriptRead();
+      source.fire();
+      await _settle();
+      final newer = source.scriptRead();
+      source.fire();
+      await _settle();
+
+      older.succeed();
+      await _settle();
+      expect(seen, isEmpty, reason: 'a newer read is still pending');
+
+      newer.fail(StateError('enumerate failed'));
+      await _settle();
+      expect(
+        errors,
+        hasLength(1),
+        reason: 'the failure still reaches the stream',
+      );
+      expect(seen, hasLength(1), reason: 'the answer in hand is pushed');
+      expect(
+        seen.single,
+        isEmpty,
+        reason: 'it is the older read, not the stale one',
+      );
+      await subscription.cancel();
+      await source.close();
+    });
+
+    test('an older read that finished first is dropped when the newer read '
+        'succeeds, and the newer one is pushed once', () async {
+      final source = _FakeMediaDevices(_labeled);
+      final platform = WebCatalogPlatform(source);
+      final seen = <List<Endpoint>>[];
+      final subscription = platform.endpointCatalog.listen(seen.add);
+      await _settle();
+      seen.clear();
+
+      source.devices = const [];
+      final older = source.scriptRead();
+      source.fire();
+      await _settle();
+      source.devices = _labeled.sublist(0, 3);
+      final newer = source.scriptRead();
+      source.fire();
+      await _settle();
+
+      older.succeed();
+      await _settle();
+      newer.succeed();
+      await _settle();
+      expect(seen, hasLength(1));
+      expect(seen.single.map((e) => e.id), ['usb-in']);
+      await subscription.cancel();
+      await source.close();
+    });
+
+    test(
+      'a failed re-read with no catalog subscriber is logged at Warning '
+      'with its error and stack, and the graph still hears the change',
+      () async {
+        final source = _FakeMediaDevices(_labeled);
+        final platform = _GraphPlatform(source);
+        final records = <LogRecord>[];
+        final logs = Logger.root.onRecord.listen(records.add);
+        final cameras = <List<CameraEndpoint>>[];
+        final cameraErrors = <Object>[];
+        final camera = platform.cameraCatalog.listen(
+          cameras.add,
+          onError: cameraErrors.add,
+        );
+        platform.startGraph();
+        await _settle();
+        cameras.clear();
+
+        final failure = StateError('enumerate failed');
+        source.enumerateError = failure;
+        source.fire();
+        await _settle();
+
+        final warnings = records
+            .where((r) => r.level == Level.WARNING)
+            .toList();
+        expect(warnings, hasLength(1), reason: 'nobody else would hear it');
+        expect(warnings.single.error, same(failure));
+        expect(warnings.single.stackTrace, isNotNull);
+        expect(platform.deviceChanges, 1, reason: 'the graph path still runs');
+        expect(
+          cameraErrors,
+          isEmpty,
+          reason: 'the camera catalog gets no error',
+        );
+        expect(cameras, isEmpty);
+
+        source.enumerateError = null;
+        source.devices = const [];
+        source.fire();
+        await _settle();
+        expect(cameras.single, isEmpty, reason: 'the next change recovers it');
+        expect(platform.deviceChanges, 2);
+
+        await camera.cancel();
+        platform.stopGraph();
+        await logs.cancel();
+        await source.close();
+      },
+    );
+
+    test('a failed re-read with only a camera subscriber is logged and does '
+        'not throw', () async {
+      final source = _FakeMediaDevices(_labeled);
+      final platform = WebCatalogPlatform(source);
+      final records = <LogRecord>[];
+      final logs = Logger.root.onRecord.listen(records.add);
+      final camera = platform.cameraCatalog.listen((_) {});
+      await _settle();
+
+      source.enumerateError = StateError('enumerate failed');
+      source.fire();
+      await _settle();
+      expect(records.where((r) => r.level == Level.WARNING), hasLength(1));
+
+      await camera.cancel();
+      await logs.cancel();
+      await source.close();
+    });
+
+    test('a failed re-read with a catalog subscriber is an error event, not '
+        'a log, and the graph still hears the change', () async {
+      final source = _FakeMediaDevices(_labeled);
+      final platform = _GraphPlatform(source);
+      final records = <LogRecord>[];
+      final logs = Logger.root.onRecord.listen(records.add);
+      final errors = <Object>[];
+      final subscription = platform.endpointCatalog.listen(
+        (_) {},
+        onError: errors.add,
+      );
+      platform.startGraph();
+      await _settle();
+
+      source.enumerateError = StateError('enumerate failed');
+      source.fire();
+      await _settle();
+      expect(errors, hasLength(1));
+      expect(records.where((r) => r.level >= Level.WARNING), isEmpty);
+      expect(platform.deviceChanges, 1);
+
+      await subscription.cancel();
+      platform.stopGraph();
+      await logs.cancel();
+      await source.close();
+    });
 
     test('there is no timer: time passing re-reads nothing', () {
       fakeAsync((async) {
