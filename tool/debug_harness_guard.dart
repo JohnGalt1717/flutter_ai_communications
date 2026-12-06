@@ -633,14 +633,16 @@ List<String> checkSource(Directory root) {
         }
         from = at + token.length;
         // The guard must be in the same member as the token, not in a
-        // neighbour: the member starts at the last 2-space-indented line that
-        // ends in `{` before the token.
+        // neighbour: the member starts at the last 2-space-indented line before
+        // the token that ends in `{` or holds `=>` (an expression body), and the
+        // guard must stand at that member's top level (4 spaces, as `dart
+        // format` lays out a class member), not inside a closure or a block.
         var memberStart = 0;
         for (final m in _memberStart.allMatches(source.substring(0, at))) {
           memberStart = m.start;
         }
         final body = source.substring(memberStart, at);
-        if (!RegExp(r'if \(!kDebugMode\) \{\s*return').hasMatch(body)) {
+        if (!_topLevelGuard.hasMatch(body)) {
           findings.add(
             '$f uses "$token" with no `if (!kDebugMode)` return earlier in the '
             'same member: a release build would carry the injected video entry',
@@ -664,7 +666,16 @@ List<String> checkSource(Directory root) {
 String _seamClass(String members) =>
     'class C {\n${members.trimRight().split('\n').map((l) => l.isEmpty ? l : '  $l').join('\n')}\n}\n';
 
-final _memberStart = RegExp(r'^  \S.*\{\s*$', multiLine: true);
+/// The first line of a class member: a 2-space-indented line that opens a block
+/// (`{`) or holds the `=>` of an expression body (also a `) =>` that closes a
+/// multi-line parameter list). A comment line is never one.
+final _memberStart = RegExp(r'^  (?!//)\S.*(\{\s*$|=>)', multiLine: true);
+
+/// `if (!kDebugMode) { return` at a member's top level (4 spaces).
+final _topLevelGuard = RegExp(
+  r'^    if \(!kDebugMode\) \{\s*return',
+  multiLine: true,
+);
 
 /// Every seam token in [source] must be on a line inside an `#ifndef NDEBUG`
 /// region (the `#else` side of one does not count).
@@ -1338,6 +1349,58 @@ Future<void> a() async {
 
 Future<bool> b() async {
   return m.invokeMethod('pushInjectedFrameNative');
+}
+'''),
+    }, 'no `if (!kDebugMode)` return earlier in the same member');
+    expectFinding('an expression-bodied member after a guarded one (#195)', {
+      dartSeamFiles[0]: _seamClass('''
+Future<void> a() async {
+  if (!kDebugMode) {
+    return;
+  }
+  await m.invokeMethod('startInjectedCameraNative');
+}
+
+Future<bool> b() => m.invokeMethod('pushInjectedFrameNative');
+'''),
+    }, 'no `if (!kDebugMode)` return earlier in the same member');
+    expectFinding('a multi-line expression-bodied member (#195)', {
+      dartSeamFiles[0]: _seamClass('''
+Future<void> a() async {
+  if (!kDebugMode) {
+    return;
+  }
+  await m.invokeMethod('startInjectedCameraNative');
+}
+
+Future<bool> b(
+  int x,
+) => m.invokeMethod('pushInjectedFrameNative');
+'''),
+    }, 'no `if (!kDebugMode)` return earlier in the same member');
+    expectFinding('a guard inside a nested closure (#195)', {
+      dartSeamFiles[0]: _seamClass('''
+Future<void> a() async {
+  await run(() async {
+    if (!kDebugMode) {
+      return;
+    }
+  });
+  await m.invokeMethod('startInjectedCameraNative');
+  await m.invokeMethod('pushInjectedFrameNative');
+}
+'''),
+    }, 'no `if (!kDebugMode)` return earlier in the same member');
+    expectFinding('a guard in a block that closed before the token (#195)', {
+      dartSeamFiles[0]: _seamClass('''
+Future<void> a() async {
+  if (ready) {
+    if (!kDebugMode) {
+      return;
+    }
+  }
+  await m.invokeMethod('startInjectedCameraNative');
+  await m.invokeMethod('pushInjectedFrameNative');
 }
 '''),
     }, 'no `if (!kDebugMode)` return earlier in the same member');

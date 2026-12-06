@@ -17,6 +17,19 @@ final class _Gated extends ForwardingPlatform {
   final injected = <InjectedVideoKind, Completer<void>>{};
   Completer<void>? cameraGate;
   Completer<void>? screenGate;
+  Completer<void>? selectGate;
+
+  /// A device start or select throws this once its gate opens.
+  Object? deviceError;
+
+  @override
+  Future<void> selectCameraNative(String cameraId) async {
+    await selectGate?.future;
+    if (deviceError != null && selectGate != null) {
+      throw deviceError!;
+    }
+    return inner.selectCameraNative(cameraId);
+  }
 
   @override
   Future<NativeGraphStart> startInjectedVideoNative(
@@ -42,6 +55,9 @@ final class _Gated extends ForwardingPlatform {
     bool muted = false,
   }) async {
     await cameraGate?.future;
+    if (deviceError != null && cameraGate != null) {
+      throw deviceError!;
+    }
     return inner.startCameraNative(
       cameraId: cameraId,
       videoFormat: videoFormat,
@@ -58,6 +74,9 @@ final class _Gated extends ForwardingPlatform {
     bool motion = false,
   }) async {
     await screenGate?.future;
+    if (deviceError != null && screenGate != null) {
+      throw deviceError!;
+    }
     return inner.startScreenShareNative(
       sourceId: sourceId,
       includeSystemAudio: includeSystemAudio,
@@ -181,6 +200,48 @@ void main() {
       },
     );
 
+    test('a device start that throws after an injected one still fails '
+        'closed', () async {
+      gated
+        ..cameraGate = Completer<void>()
+        ..deviceError = StateError('device start failed');
+      final device = decorator.startCameraNative(cameraId: 'front');
+      final thrown = expectLater(device, throwsStateError);
+      await pumpEventQueue();
+
+      expect(
+        await decorator.startCameraNative(cameraId: FacDebugEndpoints.cameraId),
+        NativeGraphStart.started,
+      );
+      expect(decorator.cameraSource.isActive, isTrue);
+      gated.cameraGate!.complete();
+      await thrown;
+
+      expect(decorator.cameraSource.isActive, isFalse);
+      await expectCameraShut();
+    });
+
+    test('a device pick that throws after an injected start still fails '
+        'closed', () async {
+      gated
+        ..selectGate = Completer<void>()
+        ..deviceError = StateError('device pick failed');
+      final pick = decorator.selectCameraNative('front');
+      final thrown = expectLater(pick, throwsStateError);
+      await pumpEventQueue();
+
+      expect(
+        await decorator.startCameraNative(cameraId: FacDebugEndpoints.cameraId),
+        NativeGraphStart.started,
+      );
+      expect(decorator.cameraSource.isActive, isTrue);
+      gated.selectGate!.complete();
+      await thrown;
+
+      expect(decorator.cameraSource.isActive, isFalse);
+      await expectCameraShut();
+    });
+
     test('a stop while the injected start is in flight wins', () async {
       gated.injected[InjectedVideoKind.camera] = Completer<void>();
       final injected = decorator.startCameraNative(
@@ -210,6 +271,58 @@ void main() {
       expect(fake.cameraRunning, isTrue);
       expect(fake.deviceCalls, isEmpty);
     });
+  });
+
+  group('dispose', () {
+    test(
+      'ends every catalog subscription and forwards no real catalog',
+      () async {
+        final endpoints = <List<String>>[];
+        final cameras = <List<String>>[];
+        final screens = <List<String>>[];
+        var done = 0;
+        final subscriptions = [
+          decorator.endpointCatalog
+              .map((c) => [for (final e in c) e.id])
+              .listen(endpoints.add, onDone: () => done++),
+          decorator.cameraCatalog
+              .map((c) => [for (final e in c) e.id])
+              .listen(cameras.add, onDone: () => done++),
+          decorator.screenSourceCatalog
+              .map((c) => [for (final e in c) e.id])
+              .listen(screens.add, onDone: () => done++),
+        ];
+        await pumpEventQueue();
+        final seen = endpoints.length + cameras.length + screens.length;
+
+        await decorator.dispose();
+        await pumpEventQueue();
+        fake
+          ..publishCameras(const [CameraEndpoint(id: 'leak', name: 'Leak')])
+          ..publishCatalog(const [
+            Endpoint(
+              id: 'leak',
+              name: 'Leak',
+              routeClass: RouteClass.handset,
+              isCapture: false,
+            ),
+          ])
+          ..screenCatalogController.add(const [
+            ScreenSource(
+              id: 'leak',
+              name: 'Leak',
+              kind: ScreenSourceKind.display,
+            ),
+          ]);
+        await pumpEventQueue();
+
+        expect(done, 3, reason: 'every subscription completes on dispose');
+        expect(endpoints.length + cameras.length + screens.length, seen);
+        for (final subscription in subscriptions) {
+          await subscription.cancel();
+        }
+      },
+    );
   });
 
   group('screen', () {
@@ -255,6 +368,29 @@ void main() {
         await expectScreenShut();
       },
     );
+
+    test('a device start that throws after an injected one still fails '
+        'closed', () async {
+      gated
+        ..screenGate = Completer<void>()
+        ..deviceError = StateError('device start failed');
+      final device = decorator.startScreenShareNative(sourceId: 'display-0');
+      final thrown = expectLater(device, throwsStateError);
+      await pumpEventQueue();
+
+      expect(
+        await decorator.startScreenShareNative(
+          sourceId: FacDebugEndpoints.screenId,
+        ),
+        NativeGraphStart.started,
+      );
+      expect(decorator.screenSource.isActive, isTrue);
+      gated.screenGate!.complete();
+      await thrown;
+
+      expect(decorator.screenSource.isActive, isFalse);
+      await expectScreenShut();
+    });
 
     test('a stop while the injected start is in flight wins', () async {
       gated.injected[InjectedVideoKind.screen] = Completer<void>();

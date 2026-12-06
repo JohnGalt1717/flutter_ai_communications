@@ -156,7 +156,9 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       // with the override. A Session that started closed keeps its own.
       _latchedClosed = false;
     }
-    _overrideChanges.add(null);
+    if (!_overrideChanges.isClosed) {
+      _overrideChanges.add(null);
+    }
   }
 
   /// Whether the running Session is on the injected Endpoints, with no native
@@ -318,14 +320,27 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       }
 
       bind();
-      final changes = _overrideChanges.stream.listen((_) async {
-        bind();
-        try {
-          listener.add(await enumerateEndpoints());
-        } on Object catch (error, stack) {
-          listener.addError(error, stack);
-        }
-      });
+      final changes = _overrideChanges.stream.listen(
+        (_) async {
+          bind();
+          try {
+            final catalog = await enumerateEndpoints();
+            if (!listener.isClosed) {
+              listener.add(catalog);
+            }
+          } on Object catch (error, stack) {
+            if (!listener.isClosed) {
+              listener.addError(error, stack);
+            }
+          }
+        },
+        // [dispose]: stop forwarding the real catalog and end the stream.
+        onDone: () {
+          unawaited(real?.cancel());
+          real = null;
+          unawaited(listener.close());
+        },
+      );
       listener.onCancel = () async {
         await real?.cancel();
         await changes.cancel();
@@ -549,14 +564,27 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     if (closed()) {
       listener.add(overlay(const []));
     }
-    final changes = _overrideChanges.stream.listen((_) async {
-      bind();
-      try {
-        listener.add(closed() ? overlay(const []) : await snapshot());
-      } on Object catch (error, stack) {
-        listener.addError(error, stack);
-      }
-    });
+    final changes = _overrideChanges.stream.listen(
+      (_) async {
+        bind();
+        try {
+          final catalog = closed() ? overlay(const []) : await snapshot();
+          if (!listener.isClosed) {
+            listener.add(catalog);
+          }
+        } on Object catch (error, stack) {
+          if (!listener.isClosed) {
+            listener.addError(error, stack);
+          }
+        }
+      },
+      // [dispose]: stop forwarding the real catalog and end the stream.
+      onDone: () {
+        unawaited(subscription?.cancel());
+        subscription = null;
+        unawaited(listener.close());
+      },
+    );
     listener.onCancel = () async {
       await subscription?.cancel();
       await changes.cancel();
@@ -575,20 +603,22 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     return inner.requestCameraPermission();
   }
 
-  /// A start of the injected camera, chosen by id or because the first enabled
-  /// entry of the saved Camera preference is it, asks the OS for nothing and
-  /// probes no device, with or without the override: nothing is opened.
+  /// A start of the injected camera, chosen by id or because the saved Camera
+  /// preference resolves to it, asks the OS for nothing and probes no device,
+  /// with or without the override: nothing is opened.
+  ///
+  /// With no id, the choice is what the Session will make next:
+  /// [CameraPreference.resolve] over the catalog, which skips an enabled entry
+  /// the catalog does not list. The injected camera need not be the first
+  /// enabled entry (`[unplugged-cam, injected]` resolves to it), so the
+  /// preference is resolved when it holds an enabled injected entry at all.
   @override
   Future<CameraPermission> requestCameraPermissionFor({
     String? cameraId,
     CameraPreference preference = const CameraPreference(),
   }) async {
-    final firstEnabled = preference.entries
-        .where((entry) => entry.enabled)
-        .firstOrNull
-        ?.id;
     final injected = FacDebugEndpoints.isVirtualCamera(
-      cameraId ?? firstEnabled,
+      cameraId ?? await _preferredInjectedCameraId(preference),
     );
     if (injected && _cameraSupported) {
       return CameraPermission.granted;
@@ -605,6 +635,23 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       cameraId: cameraId,
       preference: preference,
     );
+  }
+
+  /// The id the Camera preference resolves to when it holds an enabled injected
+  /// entry, else null (nothing for the decorator to answer). Resolved against
+  /// the catalog the Session sees: under the camera override that is the
+  /// injected camera alone, so no real device is listed.
+  Future<String?> _preferredInjectedCameraId(
+    CameraPreference preference,
+  ) async {
+    final holdsInjected = preference.entries.any(
+      (entry) => entry.enabled && FacDebugEndpoints.isVirtualCamera(entry.id),
+    );
+    if (!holdsInjected || !_cameraSupported) {
+      return null;
+    }
+    final cameras = await enumerateCameras();
+    return (preference.resolve(cameras) ?? cameras.firstOrNull)?.id;
   }
 
   @override
@@ -626,14 +673,19 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     _cameraEnabled = enabled;
     _cameraMuted = muted;
     final generation = _cameraGeneration;
-    final started = await inner.startCameraNative(
-      cameraId: cameraId,
-      videoFormat: videoFormat,
-      enabled: enabled,
-      muted: muted,
-    );
-    _failClosedIfRaced(generation);
-    return started;
+    try {
+      return await inner.startCameraNative(
+        cameraId: cameraId,
+        videoFormat: videoFormat,
+        enabled: enabled,
+        muted: muted,
+      );
+    } finally {
+      // Also when the inner start throws: an injected start may have raised
+      // the flag while it was in flight, and which graph the adapter is on is
+      // unknown then.
+      _failClosedIfRaced(generation);
+    }
   }
 
   /// A device start was in flight while an injected one began: which graph the
@@ -819,19 +871,25 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
     // A device start replaces the graph, the injected one included.
     _dropInjectedScreen();
     final generation = _screenGeneration;
-    final started = await inner.startScreenShareNative(
-      sourceId: sourceId,
-      includeSystemAudio: includeSystemAudio,
-      cursor: cursor,
-      motion: motion,
-    );
-    if (generation != _screenGeneration) {
-      // An injected start began while the device start was in flight: see
-      // [_failClosedIfRaced].
+    try {
+      return await inner.startScreenShareNative(
+        sourceId: sourceId,
+        includeSystemAudio: includeSystemAudio,
+        cursor: cursor,
+        motion: motion,
+      );
+    } finally {
+      _failClosedScreenIfRaced(generation);
+    }
+  }
+
+  /// The screen's [_failClosedIfRaced]: an injected start began while the
+  /// device start was in flight, and the device start may have thrown.
+  void _failClosedScreenIfRaced(int screenGeneration) {
+    if (screenGeneration != _screenGeneration) {
       _log.warning('device screen start raced an injected one: fail closed');
       _dropInjectedScreen();
     }
-    return started;
   }
 
   Future<NativeGraphStart> _startInjectedScreen() async {
@@ -926,8 +984,11 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       // The device pick replaces the injected graph.
       _dropInjectedCamera();
       final generation = _cameraGeneration;
-      await inner.selectCameraNative(cameraId);
-      _failClosedIfRaced(generation);
+      try {
+        await inner.selectCameraNative(cameraId);
+      } finally {
+        _failClosedIfRaced(generation);
+      }
     }
   }
 
@@ -1021,6 +1082,11 @@ final class DebugEndpointPlatform extends ForwardingPlatform {
       : inner.lastObservedRoute;
 
   /// Closes the streams this decorator owns. The inner adapter is the host's.
+  ///
+  /// A catalog stream (Endpoint, camera, screen) obtained from this decorator
+  /// is cancelled from the real adapter and completes, so a subscriber that
+  /// outlives the decorator (an uninstall with a live listener) no longer
+  /// receives the real catalog through it.
   Future<void> dispose() {
     cameraSource.stop();
     screenSource.stop();

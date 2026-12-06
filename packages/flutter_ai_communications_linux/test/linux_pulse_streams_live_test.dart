@@ -158,8 +158,15 @@ Uint8List _tone(int frame) {
 }
 
 /// Live tests open real capture and playback streams on the host's Pulse
-/// daemon. A plain `flutter test` and CI never do unless `FAC_LIVE_AUDIO=1`.
+/// daemon. They run only when the opt-in `FAC_LIVE_AUDIO=1` is set (a plain
+/// `flutter test` leaves it unset); CI's macOS runner sets it and has no Pulse
+/// server, so there every one skips as "no Pulse server".
 final bool _live = Platform.environment['FAC_LIVE_AUDIO'] == '1';
+
+/// Why a live test skips. With the opt-in unset that is the reason, whatever
+/// the host has; set, it is [whenLive] (what the host lacks).
+String _why(String whenLive) =>
+    _live ? whenLive : 'the opt-in variable FAC_LIVE_AUDIO=1 is not set';
 
 void main() {
   late bool reachable;
@@ -191,7 +198,7 @@ void main() {
     test('$name: stop releases the capture stream within one second', () async {
       final id = reachable ? source(prefix) : null;
       if (id == null) {
-        markTestSkipped('no Pulse server or no $prefix source');
+        markTestSkipped(_why('no Pulse server or no $prefix source'));
         return;
       }
       final backend = PulseAudioBackend();
@@ -246,7 +253,7 @@ void main() {
         ? _microphones.values.map(source).whereType<String>().toList()
         : const <String>[];
     if (ids.length < 2) {
-      markTestSkipped('needs two capture sources');
+      markTestSkipped(_why('needs two capture sources'));
       return;
     }
     final backend = PulseAudioBackend();
@@ -291,7 +298,7 @@ void main() {
   test('start with no ids opens one render and one capture stream; stop '
       'releases both within one second', () async {
     if (!reachable || catalog.where((e) => e.isCapture).isEmpty) {
-      markTestSkipped('no Pulse server or no capture source');
+      markTestSkipped(_why('no Pulse server or no capture source'));
       return;
     }
     final backend = PulseAudioBackend();
@@ -330,7 +337,7 @@ void main() {
   test('playback reaches the sink and stop releases it within one second; '
       'flush, pause and loopback behave', () async {
     if (!reachable) {
-      markTestSkipped('no Pulse server');
+      markTestSkipped(_why('no Pulse server'));
       return;
     }
     final sink = await _nullSink('fac_stream_test');
@@ -407,7 +414,7 @@ void main() {
   test('a render stream the daemon kills is replaced by the next select to '
       'the same id', () async {
     if (!reachable || !await _tool('pw-cli', ['--version'])) {
-      markTestSkipped('no PipeWire-Pulse server');
+      markTestSkipped(_why('no PipeWire-Pulse server'));
       return;
     }
     final sink = await _nullSink('fac_stream_killed');
@@ -452,7 +459,7 @@ void main() {
 
   test('with no reachable daemon start fails and permission is denied', () {
     if (!reachable) {
-      markTestSkipped('no libpulse host');
+      markTestSkipped(_why('no libpulse host'));
       return;
     }
     final libc = DynamicLibrary.process();
@@ -492,7 +499,7 @@ void main() {
     'a capture id missing from the catalog fails start and opens nothing',
     () async {
       if (!reachable) {
-        markTestSkipped('no Pulse server');
+        markTestSkipped(_why('no Pulse server'));
         return;
       }
       final backend = PulseAudioBackend();

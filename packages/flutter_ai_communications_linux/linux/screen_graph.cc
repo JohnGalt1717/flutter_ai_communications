@@ -614,7 +614,9 @@ void ScreenGraph::CaptureLoop() {
           break;
         }
       }
-      CaptureX11(snapshot, send_width_, send_height_, &front_);
+      if (CaptureX11(snapshot, send_width_, send_height_, &front_)) {
+        front_fresh_ = true;
+      }
     }
     if (textures_ != nullptr && texture_ != nullptr) {
       fl_texture_registrar_mark_texture_frame_available(textures_,
@@ -720,6 +722,7 @@ void ScreenGraph::OnPwParamChanged(void* data, uint32_t id, const void* param) {
     self->send_width_ = out_w;
     self->send_height_ = out_h;
     self->front_.assign(static_cast<size_t>(out_w) * out_h * 4, 0);
+    self->front_fresh_ = true;
   }
   if (self->pw_->stream != nullptr) {
     const int blocks =
@@ -1115,7 +1118,7 @@ gboolean ScreenGraph::CopyPixels(const uint8_t** buffer, uint32_t* width,
 #ifndef NDEBUG
   feeding = feeding || injected_.load();
 #endif
-  if (!feeding || front_.empty() || send_width_ < 1 || send_height_ < 1) {
+  if (!feeding || send_width_ < 1 || send_height_ < 1) {
     if (error != nullptr) {
       *error = g_error_new(G_IO_ERROR, G_IO_ERROR_FAILED, "no frame");
     }
@@ -1123,13 +1126,22 @@ gboolean ScreenGraph::CopyPixels(const uint8_t** buffer, uint32_t* width,
   }
   const size_t expected = static_cast<size_t>(send_width_) *
                           static_cast<size_t>(send_height_) * 4;
-  if (front_.size() != expected) {
+  // A frame a writer finished since the last call becomes the upload buffer by
+  // a swap, not a copy (this runs for every real X11 frame, up to ~8 MB at 30
+  // fps). The writers always assign the whole of front_ and never touch
+  // upload_, and this raster thread reads upload_ only, so a resize of front_
+  // under mutex_ cannot change the bytes being uploaded. A repeat call with no
+  // new frame hands the same upload_ back.
+  if (front_fresh_ && front_.size() == expected) {
+    upload_.swap(front_);
+    front_fresh_ = false;
+  }
+  if (upload_.size() != expected) {
     if (error != nullptr) {
       *error = g_error_new(G_IO_ERROR, G_IO_ERROR_FAILED, "no frame");
     }
     return FALSE;
   }
-  upload_ = front_;
   *buffer = upload_.data();
   *width = static_cast<uint32_t>(send_width_);
   *height = static_cast<uint32_t>(send_height_);
@@ -1584,6 +1596,7 @@ bool ScreenGraph::StartPortal(FlMethodCall* pending, bool cursor, bool motion) {
       send_height_ = out_h;
       running_ = true;
       front_.assign(static_cast<size_t>(send_width_) * send_height_ * 4, 0);
+      front_fresh_ = true;
     }
     FacLog("portal Start node=%u %dx%d serial=%s fd=%d", node_id, stream_w,
            stream_h, pw_serial.c_str(), pw_fd);
@@ -1626,6 +1639,7 @@ FlValue* ScreenGraph::StartInjected(int width, int height, int frame_rate) {
     for (size_t i = 3; i < front_.size(); i += 4) {
       front_[i] = 255;
     }
+    front_fresh_ = true;
     injected_.store(true);
   }
   RequestTextureMark();
@@ -1652,6 +1666,7 @@ bool ScreenGraph::PushInjected(const uint8_t* rgba, int width, int height) {
     for (size_t i = 3; i < bytes; i += 4) {
       front_[i] = 255;
     }
+    front_fresh_ = true;
   }
   RequestTextureMark();
   return true;
