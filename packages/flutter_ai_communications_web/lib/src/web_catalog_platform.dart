@@ -3,9 +3,20 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show listEquals, protected;
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
+import 'package:logging/logging.dart';
 
 import 'media_devices_source.dart';
 import 'web_route_class.dart';
+
+/// One answered `enumerateDevices` read and the refresh that asked for it.
+final class _Read {
+  const _Read(this.token, this.devices, this.endpoints, this.force);
+
+  final int token;
+  final List<WebMediaDevice> devices;
+  final List<Endpoint> endpoints;
+  final bool force;
+}
 
 /// The web adapter's Endpoint and Camera catalogs over a [MediaDevicesSource].
 ///
@@ -29,8 +40,15 @@ import 'web_route_class.dart';
 ///   none. The browser fires `devicechange` when the default moves, which
 ///   re-reads the catalog.
 /// - A failed re-read after `devicechange` is an error event on the Endpoint
-///   catalog stream. The Camera catalog gets none: an error would end its
-///   `async*` stream, and the next change recovers it.
+///   catalog stream when an Endpoint catalog subscriber exists. With none (only
+///   the Camera catalog or the running graph holds the watch) it is logged at
+///   Warning with its error and stack instead, since a broadcast controller
+///   drops an error nobody listens to. Either way `onDeviceChange` still runs,
+///   and the failure of a read a newer read already superseded is reported too.
+///   The catalog changes only by an answer already read: when the newest read
+///   fails, the newest older answer it overtook is pushed. The Camera catalog
+///   gets no error: it would end its `async*` stream, and the next change
+///   recovers it.
 /// - `deviceId` rotates per origin and can reset when site data is cleared, so
 ///   a host's persisted id can stop matching. `groupId` pairs the microphone
 ///   and speaker of one device and becomes the Pair.
@@ -89,24 +107,79 @@ class WebCatalogPlatform extends FlutterAiCommunicationsPlatform {
   /// The Endpoint catalog is pushed when it differs from the last push (a
   /// permission grant changed the labels), or always when [force] is set, which
   /// is the answer to a `devicechange` event (ADR-0034 lets an OS event push an
-  /// identical catalog). A read that a newer one overtook pushes nothing, so
-  /// an older answer never replaces a newer one.
+  /// identical catalog).
+  ///
+  /// Reads overlap, and the browser may answer them in any order. A read pushes
+  /// when no newer read is still pending. A read that a newer pending read
+  /// overtook is held, not pushed: the newer read's answer replaces it, and if
+  /// the newer read fails the newest held answer is pushed in its place, so a
+  /// failure never leaves the catalog older than an answer already in hand. A
+  /// read older than the last push never pushes. A read that started before the
+  /// last watch holder left pushes nothing: a subscriber that joined since
+  /// replayed a read newer than it.
   @protected
   Future<List<Endpoint>> refreshCatalog({bool force = false}) async {
     final token = ++_refresh;
-    final devices = await _devices.enumerateDevices();
-    final next = _endpointsOf(devices);
-    if (token == _refresh) {
-      if (force || !listEquals(next, _pushed)) {
-        _pushed = next;
-        _catalog.add(List<Endpoint>.of(next));
+    final epoch = _epoch;
+    _pending.add(token);
+    final List<WebMediaDevice> devices;
+    try {
+      devices = await _devices.enumerateDevices();
+    } on Object {
+      _pending.remove(token);
+      if (epoch == _epoch && !_newerPending(token)) {
+        _pushHeld();
       }
-      _camerasOut.add(_camerasOf(devices));
+      rethrow;
     }
-    return next;
+    _pending.remove(token);
+    final read = _Read(token, devices, _endpointsOf(devices), force);
+    if (epoch == _epoch && token > _pushedToken) {
+      if (!_newerPending(token)) {
+        _push(read);
+      } else if (token > (_held?.token ?? 0)) {
+        _held = read;
+      }
+    }
+    return read.endpoints;
   }
 
-  /// Called after a `devicechange` re-read succeeded.
+  /// Tokens of the reads that were started and have not answered yet.
+  final _pending = <int>{};
+
+  /// The newest successful read that a newer, still pending read overtook, and
+  /// that no push has covered.
+  _Read? _held;
+
+  /// The token of the read last pushed. A read older than it never pushes.
+  var _pushedToken = 0;
+
+  /// Counts the times the last watch holder left. A read of an earlier epoch
+  /// started before a subscriber's replay, so it neither pushes nor is held.
+  var _epoch = 0;
+
+  bool _newerPending(int token) => _pending.any((other) => other > token);
+
+  void _push(_Read read) {
+    _held = null;
+    _pushedToken = read.token;
+    if (read.force || !listEquals(read.endpoints, _pushed)) {
+      _pushed = read.endpoints;
+      _catalog.add(List<Endpoint>.of(read.endpoints));
+    }
+    _camerasOut.add(_camerasOf(read.devices));
+  }
+
+  void _pushHeld() {
+    final held = _held;
+    if (held != null && held.token > _pushedToken) {
+      _push(held);
+    }
+  }
+
+  /// Called after every `devicechange`, whether or not the re-read succeeded:
+  /// the audio graph's observed route comes from the live track and sink, not
+  /// from the catalog.
   @protected
   void onDeviceChange() {}
 
@@ -130,6 +203,8 @@ class WebCatalogPlatform extends FlutterAiCommunicationsPlatform {
     if (_watchHolds == 0) {
       unawaited(_deviceWatch?.cancel());
       _deviceWatch = null;
+      _epoch++;
+      _held = null;
     }
   }
 
@@ -137,11 +212,29 @@ class WebCatalogPlatform extends FlutterAiCommunicationsPlatform {
     try {
       await refreshCatalog(force: true);
     } on Object catch (error, stack) {
-      _catalog.addError(error, stack);
-      return;
+      // Every failed re-read is reported, even one a newer read already
+      // superseded: it says the browser's device list is failing.
+      if (_catalog.hasListener) {
+        _catalog.addError(error, stack);
+      } else {
+        // Only the camera catalog or the running graph holds the watch, and a
+        // broadcast controller drops an error nobody listens to.
+        _log.warning(
+          'Re-reading the browser devices after devicechange failed.',
+          error,
+          stack,
+        );
+      }
     }
-    onDeviceChange();
+    try {
+      onDeviceChange();
+    } on Object catch (error, stack) {
+      // Called from an unawaited future: a throw would be an unhandled error.
+      _log.warning('Handling devicechange failed.', error, stack);
+    }
   }
+
+  static final _log = Logger('FlutterAiCommunicationsWeb');
 
   static const _audioKinds = {'audioinput', 'audiooutput'};
 
