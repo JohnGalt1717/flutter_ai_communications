@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_ai_communications/flutter_ai_communications.dart';
 import 'package:flutter_ai_communications_test_support/flutter_ai_communications_test_support.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -78,7 +80,7 @@ void main() {
         captureId: 'speaker-in',
         renderId: 'speaker-out',
       );
-      await _microtask();
+      await _eventLoopTurn();
       expect(session.diagnostics.desired.captureId, 'speaker-in');
       expect(session.diagnostics.desired.renderId, 'speaker-out');
       expect(platform.selectedRenderId, 'speaker-out');
@@ -97,7 +99,7 @@ void main() {
         );
         platform.catalogSnapshotError = StateError('no catalog');
         final session = ((await logged.start()) as StartReady).session;
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(session.isStopped, isFalse);
         final warnings = records.where(
@@ -116,7 +118,7 @@ void main() {
             (endpoint) => endpoint.routeClass != RouteClass.bluetooth,
           ),
         ]);
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.desired.captureId, 'speaker-in');
         await logged.session?.stop();
       },
@@ -128,7 +130,7 @@ void main() {
         captureId: 'handset-in',
         renderId: 'handset-out',
       );
-      await _microtask();
+      await _eventLoopTurn();
       expect(session.diagnostics.observed.captureId, 'handset-in');
       expect(session.diagnostics.observed.renderId, 'handset-out');
     });
@@ -202,7 +204,7 @@ void main() {
         platform.osRouteController.add(
           const OsRouteChange(captureId: 'airpods-in', renderId: 'airpods-out'),
         );
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.desired.captureId, 'usb-in');
         expect(session.diagnostics.desired.renderId, 'usb-out');
         expect(session.diagnostics.observed.captureId, 'airpods-in');
@@ -294,7 +296,7 @@ void main() {
         platform.publishCatalog(
           platform.catalog.where((e) => e.id != 'brio-in').toList(),
         );
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.desired.renderId, 'usb-out');
         expect(session.diagnostics.desired.captureId, 'airpods-in');
         expect(session.diagnostics.preferenceControlled, isTrue);
@@ -318,7 +320,7 @@ void main() {
             .where((e) => e.routeClass != RouteClass.handset)
             .toList(),
       );
-      await _microtask();
+      await _eventLoopTurn();
       expect(session.diagnostics.preferenceControlled, isTrue);
       expect(session.diagnostics.desired.captureId, 'airpods-in');
     });
@@ -333,7 +335,7 @@ void main() {
         expect(session.diagnostics.desired.captureId, 'speaker-in');
 
         platform.publishCatalog(FakeCommunicationsPlatform.defaultCatalog);
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.desired.captureId, 'airpods-in');
 
         await session.select(renderId: 'handset-out');
@@ -342,9 +344,9 @@ void main() {
               .where((e) => e.routeClass != RouteClass.handset)
               .toList(),
         );
-        await _microtask();
+        await _eventLoopTurn();
         platform.publishCatalog(FakeCommunicationsPlatform.defaultCatalog);
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.desired.captureId, 'airpods-in');
       },
     );
@@ -450,7 +452,7 @@ void main() {
         platform.publishCatalog(
           platform.catalog.where((e) => e.id != 'brio-in').toList(),
         );
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.preferenceControlled, isFalse);
         expect(session.diagnostics.desired.renderId, 'usb-out');
         expect(session.diagnostics.desired.captureId, 'airpods-in');
@@ -464,7 +466,7 @@ void main() {
           ),
           ...platform.catalog,
         ]);
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.desired.captureId, 'brio-in');
         expect(session.diagnostics.desired.renderId, 'usb-out');
       },
@@ -507,7 +509,7 @@ void main() {
       platform.publishCatalog(
         platform.catalog.where((e) => e.id != 'brio-in').toList(),
       );
-      await _microtask();
+      await _eventLoopTurn();
       expect(session.diagnostics.desired.captureId, 'airpods-in');
       await session.select(captureId: 'airpods-in', renderId: 'usb-out');
       platform.publishCatalog([
@@ -520,7 +522,7 @@ void main() {
         ),
         ...platform.catalog,
       ]);
-      await _microtask();
+      await _eventLoopTurn();
       expect(session.diagnostics.desired.captureId, 'airpods-in');
       expect(session.diagnostics.desired.renderId, 'usb-out');
       expect(session.diagnostics.desired.captureOverride, isTrue);
@@ -585,7 +587,7 @@ void main() {
         platform.publishCatalog(
           platform.catalog.where((e) => e.id != 'brio-in').toList(),
         );
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.preferenceControlled, isTrue);
         expect(session.diagnostics.desired.renderId, 'airpods-out');
         expect(session.diagnostics.desired.captureId, 'airpods-in');
@@ -630,7 +632,7 @@ void main() {
         platform.publishCatalog(
           platform.catalog.where((e) => e.id != 'usb-out').toList(),
         );
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.desired.captureId, 'brio-in');
         expect(session.diagnostics.desired.renderId, isNull);
       },
@@ -748,18 +750,18 @@ void main() {
         final frames = <Uint8List>[];
         final sub = session.capture.listen(frames.add);
         platform.feedCapture(_voiceFrame());
-        await _microtask();
+        await _eventLoopTurn();
         final statuses = <SessionStatus>[];
         final statusSub = session.statuses.listen(statuses.add);
         final starts = platform.startNativeCalls;
         final resets = platform.resetNativeCalls;
         final generation = session.diagnostics.selectionGeneration;
         platform.publishCatalog([...platform.catalog, ...usb]);
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.desired.renderId, 'speaker-out');
 
         await manager.bindPreference(usbFirst);
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(manager.session, same(session));
         expect(session.isStopped, isFalse);
@@ -783,7 +785,7 @@ void main() {
 
         final before = frames.length;
         platform.feedCapture(_voiceFrame());
-        await _microtask();
+        await _eventLoopTurn();
         expect(frames.length, greaterThan(before));
         await sub.cancel();
         await statusSub.cancel();
@@ -798,11 +800,11 @@ void main() {
       await logged.bindPreference(speakerOnly);
       final session = ((await logged.start()) as StartReady).session;
       platform.publishCatalog([...platform.catalog, ...usb]);
-      await _microtask();
+      await _eventLoopTurn();
       records.clear();
 
       await logged.bindPreference(usbFirst);
-      await _microtask();
+      await _eventLoopTurn();
 
       final lines = [for (final record in records) record.message];
       expect(records.map((record) => record.level), everyElement(Level.INFO));
@@ -832,12 +834,12 @@ void main() {
     test('an Explicit pick still wins over the new order', () async {
       final session = await speakerSession();
       platform.publishCatalog([...platform.catalog, ...usb]);
-      await _microtask();
+      await _eventLoopTurn();
       await session.select(captureId: 'handset-in', renderId: 'handset-out');
       expect(session.diagnostics.preferenceControlled, isFalse);
 
       await manager.bindPreference(usbFirst);
-      await _microtask();
+      await _eventLoopTurn();
 
       expect(manager.session, same(session));
       expect(session.diagnostics.desired.captureId, 'handset-in');
@@ -852,7 +854,7 @@ void main() {
       final generation = session.diagnostics.selectionGeneration;
 
       await manager.bindPreference(speakerOnly);
-      await _microtask();
+      await _eventLoopTurn();
 
       expect(platform.selectEndpointsCalls, selects);
       expect(session.diagnostics.selectionGeneration, generation);
@@ -865,11 +867,11 @@ void main() {
         preference: const SessionPreference(endpoints: speakerOnly),
       );
       platform.publishCatalog([...platform.catalog, ...usb]);
-      await _microtask();
+      await _eventLoopTurn();
       final selects = platform.selectEndpointsCalls;
 
       await manager.bindPreference(usbFirst);
-      await _microtask();
+      await _eventLoopTurn();
 
       expect(manager.session, same(session));
       expect(session.diagnostics.desired.captureId, 'speaker-in');
@@ -881,7 +883,7 @@ void main() {
       () async {
         final lobby = await speakerSession();
         platform.publishCatalog([...platform.catalog, ...usb]);
-        await _microtask();
+        await _eventLoopTurn();
         final settings = lobby.settings;
         expect(settings.preference.endpoints.isEmpty, isTrue);
         expect(settings.preference.captureId, isNull);
@@ -895,7 +897,7 @@ void main() {
         expect(meeting.diagnostics.desired.captureId, 'speaker-in');
 
         await manager.bindPreference(usbFirst);
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(meeting.diagnostics.desired.captureId, 'usb-in');
         expect(meeting.diagnostics.desired.renderId, 'usb-out');
@@ -910,7 +912,7 @@ void main() {
           preference: const SessionPreference(endpoints: speakerOnly),
         );
         platform.publishCatalog([...platform.catalog, ...usb]);
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.settings.preference.captureId, isNull);
         expect(session.settings.preference.endpoints, speakerOnly);
 
@@ -927,12 +929,12 @@ void main() {
       () async {
         final session = await speakerSession();
         platform.publishCatalog([...platform.catalog, ...usb]);
-        await _microtask();
+        await _eventLoopTurn();
         await session.select(captureId: 'handset-in');
         expect(session.diagnostics.desired.renderId, 'speaker-out');
 
         await manager.bindPreference(usbFirst);
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(session.diagnostics.desired.captureId, 'handset-in');
         expect(session.diagnostics.desired.renderId, 'speaker-out');
@@ -945,27 +947,27 @@ void main() {
       () async {
         final session = await speakerSession();
         platform.publishCatalog([...platform.catalog, ...usb]);
-        await _microtask();
+        await _eventLoopTurn();
         await manager.bindPreference(usbFirst);
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.desired.captureId, 'usb-in');
         var selects = platform.selectEndpointsCalls;
         var generation = session.diagnostics.selectionGeneration;
 
         await manager.bindPreference(usbFirst);
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(platform.selectEndpointsCalls, selects);
         expect(session.diagnostics.selectionGeneration, generation);
 
         await session.select(captureId: 'handset-in', renderId: 'handset-out');
         await manager.bindPreference(speakerOnly);
-        await _microtask();
+        await _eventLoopTurn();
         selects = platform.selectEndpointsCalls;
         generation = session.diagnostics.selectionGeneration;
 
         await manager.bindPreference(speakerOnly);
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(platform.selectEndpointsCalls, selects);
         expect(session.diagnostics.selectionGeneration, generation);
@@ -990,7 +992,7 @@ void main() {
         final selects = platform.selectEndpointsCalls;
 
         await manager.bindPreference(usbOnly);
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(session.status.code, SessionStatusCode.noUsablePair);
         expect(platform.selectEndpointsCalls, selects);
@@ -998,11 +1000,11 @@ void main() {
         expect(session.isStopped, isFalse);
         expect(platform.nativeRunning, isTrue);
         platform.feedCapture(_voiceFrame());
-        await _microtask();
+        await _eventLoopTurn();
         expect(frames, isNotEmpty);
 
         platform.publishCatalog([...platform.catalog, ...usb]);
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(session.diagnostics.desired.captureId, 'usb-in');
         expect(platform.selectedRenderId, 'usb-out');
@@ -1030,7 +1032,7 @@ void main() {
         final selects = platform.selectEndpointsCalls;
 
         platform.publishCatalog(FakeCommunicationsPlatform.defaultCatalog);
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(session.status.code, SessionStatusCode.noUsablePair);
         expect(platform.selectEndpointsCalls, selects);
@@ -1043,12 +1045,12 @@ void main() {
       () async {
         final session = await speakerSession();
         platform.publishCatalog([...platform.catalog, ...usb]);
-        await _microtask();
+        await _eventLoopTurn();
         await session.pause();
         final selects = platform.selectEndpointsCalls;
 
         await manager.bindPreference(usbFirst);
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(session.isPaused, isTrue);
         expect(platform.selectEndpointsCalls, selects);
@@ -1056,7 +1058,7 @@ void main() {
         expect(session.status.code, SessionStatusCode.paused);
 
         await session.resume();
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(session.isPaused, isFalse);
         expect(platform.selectedCaptureId, 'usb-in');
@@ -1078,11 +1080,11 @@ void main() {
         await logged.bindPreference(speakerOnly);
         final session = ((await logged.start()) as StartReady).session;
         platform.publishCatalog([...platform.catalog, ...usb]);
-        await _microtask();
-        platform.selectEndpointsError = StateError('route failed');
+        await _eventLoopTurn();
+        platform.selectEndpointsError = _routeFailed();
 
         await logged.bindPreference(usbFirst);
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(logged.boundPreference, usbFirst);
         expect(session.isStopped, isFalse);
@@ -1092,7 +1094,7 @@ void main() {
         );
         expect(failures, hasLength(1));
         expect(failures.single.level, Level.WARNING);
-        expect(failures.single.error, isA<StateError>());
+        expect(failures.single.error, isA<PlatformException>());
         expect(session.diagnostics.observedMatchesDesired, isFalse);
         expect(session.status.code, isNot(SessionStatusCode.stopped));
         platform.selectEndpointsError = null;
@@ -1105,11 +1107,11 @@ void main() {
       Session.convergenceDeadline = const Duration(milliseconds: 300);
       final session = await speakerSession();
       platform.publishCatalog([...platform.catalog, ...usb]);
-      await _microtask();
-      platform.selectEndpointsError = StateError('route failed');
+      await _eventLoopTurn();
+      platform.selectEndpointsError = _routeFailed();
 
       await manager.bindPreference(usbFirst);
-      await _microtask();
+      await _eventLoopTurn();
       expect(session.diagnostics.observedMatchesDesired, isFalse);
       platform.selectEndpointsError = null;
 
@@ -1136,15 +1138,15 @@ void main() {
         await logged.bindPreference(speakerOnly);
         final session = ((await logged.start()) as StartReady).session;
         platform.publishCatalog([...platform.catalog, ...usb]);
-        await _microtask();
+        await _eventLoopTurn();
         await session.pause();
         await logged.bindPreference(usbFirst);
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.status.code, SessionStatusCode.paused);
-        platform.selectEndpointsError = StateError('route failed');
+        platform.selectEndpointsError = _routeFailed();
 
         await session.resume();
-        await _microtask();
+        await _eventLoopTurn();
 
         final failures = records.where(
           (record) =>
@@ -1153,7 +1155,7 @@ void main() {
         );
         expect(failures, hasLength(1));
         expect(failures.single.level, Level.WARNING);
-        expect(failures.single.error, isA<StateError>());
+        expect(failures.single.error, isA<PlatformException>());
         expect(session.isPaused, isFalse);
         expect(session.status.code, isNot(SessionStatusCode.paused));
         expect(session.diagnostics.observedMatchesDesired, isFalse);
@@ -1169,6 +1171,231 @@ void main() {
     );
 
     test(
+      'a failed route change on a catalog push is logged, published, retried',
+      () async {
+        Session.convergenceDeadline = const Duration(milliseconds: 1500);
+        final records = <LogRecord>[];
+        final logger = Logger.detached('live-catalog-fail')..level = Level.ALL;
+        final logSub = logger.onRecord.listen(records.add);
+        final logged = CommunicationsManager(
+          platform: platform,
+          logger: logger,
+        );
+        await logged.bindPreference(usbFirst);
+        final session = ((await logged.start()) as StartReady).session;
+        expect(session.diagnostics.desired.captureId, 'speaker-in');
+        final statuses = <SessionStatus>[];
+        final statusSub = session.statuses.listen(statuses.add);
+        platform.selectEndpointsError = _routeFailed();
+
+        platform.publishCatalog([...platform.catalog, ...usb]);
+        await _eventLoopTurn();
+
+        final failures = records.where(
+          (record) => record.message == 'pipeline.catalog result=selectFailed',
+        );
+        expect(failures, hasLength(1));
+        expect(failures.single.level, Level.WARNING);
+        expect(failures.single.error, isA<PlatformException>());
+        expect(session.diagnostics.desired.captureId, 'usb-in');
+        expect(session.diagnostics.observedMatchesDesired, isFalse);
+        expect(statuses, isNotEmpty);
+        expect(
+          statuses.last.generation,
+          session.diagnostics.selectionGeneration,
+        );
+        expect(session.isStopped, isFalse);
+        platform.selectEndpointsError = null;
+        await _waitUntil(
+          () => session.diagnostics.observedMatchesDesired,
+          description: 'the failed catalog apply is retried by convergence',
+        );
+        expect(platform.selectedCaptureId, 'usb-in');
+        expect(platform.selectedRenderId, 'usb-out');
+        await statusSub.cancel();
+        await session.stop();
+        await logSub.cancel();
+      },
+    );
+
+    test('a persistent select error on the convergence walk-on is logged, '
+        'published, and retried', () async {
+      Session.convergenceDeadline = const Duration(milliseconds: 300);
+      final records = <LogRecord>[];
+      final logger = Logger.detached('walk-on-fail')..level = Level.ALL;
+      final logSub = logger.onRecord.listen(records.add);
+      final logged = CommunicationsManager(platform: platform, logger: logger);
+      final session = ((await logged.start()) as StartReady).session;
+      expect(session.diagnostics.desired.captureId, 'airpods-in');
+      final statuses = <SessionStatus>[];
+      final statusSub = session.statuses.listen(statuses.add);
+      platform.selectEndpointsError = _routeFailed();
+
+      platform.osRouteController.add(
+        const OsRouteChange(captureId: 'handset-in', renderId: 'handset-out'),
+      );
+      await _waitUntil(
+        () => records.any(
+          (record) =>
+              record.message == 'pipeline.route.applied result=selectFailed',
+        ),
+        description: 'the walk-on select failure is logged',
+      );
+
+      final failure = records.firstWhere(
+        (record) =>
+            record.message == 'pipeline.route.applied result=selectFailed',
+      );
+      expect(failure.level, Level.WARNING);
+      expect(failure.error, isA<PlatformException>());
+      expect(session.diagnostics.desired.captureId, isNot('airpods-in'));
+      expect(session.diagnostics.observedMatchesDesired, isFalse);
+      expect(statuses.last.generation, session.diagnostics.selectionGeneration);
+      expect(session.isStopped, isFalse);
+      platform.selectEndpointsError = null;
+      await _waitUntil(
+        () => session.diagnostics.observedMatchesDesired,
+        description: 'the failed walk-on is retried by convergence',
+      );
+      expect(session.status.code, isNot(SessionStatusCode.stopped));
+      await statusSub.cancel();
+      await session.stop();
+      await logSub.cancel();
+    });
+
+    test(
+      'select propagates a failed route change, publishes it, and retries',
+      () async {
+        Session.convergenceDeadline = const Duration(milliseconds: 1500);
+        final session = await speakerSession();
+        platform.publishCatalog([...platform.catalog, ...usb]);
+        await _eventLoopTurn();
+        platform.selectEndpointsError = _routeFailed();
+
+        await expectLater(
+          session.select(renderId: 'usb-out'),
+          throwsA(isA<PlatformException>()),
+        );
+
+        expect(session.isStopped, isFalse);
+        expect(session.diagnostics.desired.renderId, 'usb-out');
+        expect(session.diagnostics.observedMatchesDesired, isFalse);
+        expect(
+          session.status.generation,
+          session.diagnostics.selectionGeneration,
+        );
+        platform.selectEndpointsError = null;
+        await _waitUntil(
+          () => session.diagnostics.observedMatchesDesired,
+          description: 'the failed select is retried by convergence',
+        );
+        expect(platform.selectedRenderId, 'usb-out');
+      },
+    );
+
+    test('a non-PlatformException Exception is a route failure too', () async {
+      Session.convergenceDeadline = const Duration(milliseconds: 1500);
+      final records = <LogRecord>[];
+      final logger = Logger.detached('select-timeout')..level = Level.ALL;
+      final logSub = logger.onRecord.listen(records.add);
+      final logged = CommunicationsManager(platform: platform, logger: logger);
+      await logged.bindPreference(usbFirst);
+      final session = ((await logged.start()) as StartReady).session;
+      platform.selectEndpointsError = TimeoutException('route');
+
+      platform.publishCatalog([...platform.catalog, ...usb]);
+      await _eventLoopTurn();
+
+      final failures = records.where(
+        (record) => record.message == 'pipeline.catalog result=selectFailed',
+      );
+      expect(failures, hasLength(1));
+      expect(failures.single.error, isA<TimeoutException>());
+      expect(session.isStopped, isFalse);
+      platform.selectEndpointsError = null;
+      await _waitUntil(
+        () => session.diagnostics.observedMatchesDesired,
+        description: 'the timed-out apply is retried by convergence',
+      );
+      await session.stop();
+      await logSub.cancel();
+    });
+
+    test('a programming Error on a catalog push is not logged as selectFailed, '
+        'but the status is published and convergence is re-armed', () async {
+      Session.convergenceDeadline = const Duration(milliseconds: 1500);
+      final records = <LogRecord>[];
+      final logger = Logger.detached('select-bug')..level = Level.ALL;
+      final logSub = logger.onRecord.listen(records.add);
+      final uncaught = <Object>[];
+      await runZonedGuarded(() async {
+        final logged = CommunicationsManager(
+          platform: platform,
+          logger: logger,
+        );
+        await logged.bindPreference(usbFirst);
+        final session = ((await logged.start()) as StartReady).session;
+        platform.selectEndpointsError = StateError('a bug, not a route');
+
+        platform.publishCatalog([...platform.catalog, ...usb]);
+        await _eventLoopTurn();
+
+        expect(
+          session.status.generation,
+          session.diagnostics.selectionGeneration,
+        );
+        expect(session.diagnostics.observedMatchesDesired, isFalse);
+        platform.selectEndpointsError = null;
+        await _waitUntil(
+          () => session.diagnostics.observedMatchesDesired,
+          description: 'convergence is re-armed after the bug',
+        );
+        await session.stop();
+      }, (error, stack) => uncaught.add(error));
+
+      expect(uncaught, [isA<StateError>()]);
+      expect(
+        records.where((record) => record.message.contains('selectFailed')),
+        isEmpty,
+      );
+      await logSub.cancel();
+    });
+
+    test(
+      'a programming Error during a convergence attempt does not stall it',
+      () async {
+        Session.convergenceDeadline = const Duration(milliseconds: 1500);
+        final uncaught = <Object>[];
+        await runZonedGuarded(() async {
+          final session = await ready();
+          expect(session.diagnostics.desired.captureId, 'airpods-in');
+          platform.selectEndpointsError = StateError('a bug, not a route');
+          final selects = platform.selectEndpointsCalls;
+
+          platform.osRouteController.add(
+            const OsRouteChange(
+              captureId: 'handset-in',
+              renderId: 'handset-out',
+            ),
+          );
+          await _waitUntil(
+            () => platform.selectEndpointsCalls > selects,
+            description: 'the first convergence attempt runs',
+          );
+          platform.selectEndpointsError = null;
+
+          await _waitUntil(
+            () => session.diagnostics.observedMatchesDesired,
+            description: 'convergence went on after the Error',
+          );
+        }, (error, stack) => uncaught.add(error));
+
+        expect(uncaught, isNotEmpty);
+        expect(uncaught, everyElement(isA<StateError>()));
+      },
+    );
+
+    test(
       'a paused catalog change updates Desired and applies at resume',
       () async {
         await manager.bindPreference(usbFirst);
@@ -1178,14 +1405,14 @@ void main() {
         final selects = platform.selectEndpointsCalls;
 
         platform.publishCatalog([...platform.catalog, ...usb]);
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(session.diagnostics.desired.captureId, 'usb-in');
         expect(platform.selectEndpointsCalls, selects);
         expect(session.status.code, SessionStatusCode.paused);
 
         await session.resume();
-        await _microtask();
+        await _eventLoopTurn();
 
         expect(platform.selectedCaptureId, 'usb-in');
         expect(platform.selectedRenderId, 'usb-out');
@@ -1196,7 +1423,7 @@ void main() {
     test('a paused select updates Desired and applies at resume', () async {
       final session = await speakerSession();
       platform.publishCatalog([...platform.catalog, ...usb]);
-      await _microtask();
+      await _eventLoopTurn();
       await session.pause();
       final selects = platform.selectEndpointsCalls;
 
@@ -1208,7 +1435,7 @@ void main() {
       expect(session.status.code, SessionStatusCode.paused);
 
       await session.resume();
-      await _microtask();
+      await _eventLoopTurn();
 
       expect(platform.selectedCaptureId, 'usb-in');
       expect(platform.selectedRenderId, 'usb-out');
@@ -1273,7 +1500,7 @@ void main() {
       final session = await ready(direction: SessionDirection.captureOnly);
       expect(session.status.code, SessionStatusCode.starting);
       platform.feedCapture(_voiceFrame());
-      await _microtask();
+      await _eventLoopTurn();
       expect(session.status.code, SessionStatusCode.captureLive);
     });
   });
@@ -1285,13 +1512,13 @@ void main() {
       expect(session.status.severity, StatusSeverity.warning);
 
       platform.feedCapture(_voiceFrame());
-      await _microtask();
+      await _eventLoopTurn();
       expect(session.status.code, SessionStatusCode.ready);
       expect(session.status.severity, StatusSeverity.success);
 
       final seen = <SessionStatus>[];
       final sub = session.statuses.listen(seen.add);
-      await _microtask();
+      await _eventLoopTurn();
       expect(seen, isNotEmpty);
       expect(seen.first.code, SessionStatusCode.ready);
       expect(seen.first.purpose, 'scribe');
@@ -1310,7 +1537,7 @@ void main() {
         platform.osRouteController.add(
           const OsRouteChange(captureId: 'airpods-in', renderId: 'airpods-out'),
         );
-        await _microtask();
+        await _eventLoopTurn();
         expect(session.diagnostics.desired.renderId, 'speaker-out');
         expect(session.diagnostics.observed.renderId, 'airpods-out');
         expect(session.diagnostics.observedMatchesDesired, isFalse);
@@ -1326,7 +1553,7 @@ void main() {
       expect(session.diagnostics.observed.captureId, isNull);
       expect(session.diagnostics.observedMatchesDesired, isFalse);
       platform.feedCapture(_voiceFrame());
-      await _microtask();
+      await _eventLoopTurn();
       expect(session.status.code, isNot(SessionStatusCode.ready));
     });
 
@@ -1396,7 +1623,7 @@ void main() {
       expect(before.captureFrameCount, 0);
       expect(before.edgeCaptureFormat, AudioFormat.pcm16le24k);
       platform.feedCapture(_voiceFrame());
-      await _microtask();
+      await _eventLoopTurn();
       expect(session.diagnostics.captureFrameCount, 1);
       expect(session.diagnostics.recentRms, greaterThan(0));
       expect(session.diagnostics.lastCaptureAt, isNotNull);
@@ -1411,7 +1638,7 @@ void main() {
         final sub = PipelineLog.listen((record) => records.add(record.message));
         final session = await ready(purpose: 'scribe');
         platform.feedCapture(_voiceFrame());
-        await _microtask();
+        await _eventLoopTurn();
         await session.play(Uint8List.fromList([1, 2, 3, 4]));
         await session.stop();
         await sub.cancel();
@@ -1453,7 +1680,7 @@ const _handsetFirst = EndpointPreference(
   ],
 );
 
-Future<void> _microtask() => Future<void>.delayed(Duration.zero);
+Future<void> _eventLoopTurn() => Future<void>.delayed(Duration.zero);
 
 /// Poll until [condition], instead of guessing Timer/CI wall-clock delay.
 Future<void> _waitUntil(
@@ -1488,3 +1715,7 @@ Uint8List _voiceFrame() {
   }
   return out;
 }
+
+/// What a method-channel adapter throws when the OS refuses a route change.
+PlatformException _routeFailed() =>
+    PlatformException(code: 'route_failed', message: 'selectEndpoints failed');

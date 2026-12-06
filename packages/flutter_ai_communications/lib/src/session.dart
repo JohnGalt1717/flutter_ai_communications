@@ -1050,18 +1050,13 @@ final class Session {
         }
       }
       _preferenceControlled = false;
-      await _applyResolution(
-        _resolver.resolve(
-          catalog: _catalog,
-          preference: _endpoints,
-          requireCapture: direction.hasCapture,
-          requireRender: direction.hasPlayback,
-          explicitCaptureId: _explicitCaptureId,
-          explicitRenderId: _explicitRenderId,
-          unusableCombinations: _unusableCombinations,
-        ),
-        cause: 'explicit',
-      );
+      final failure = await _applyResolution(_resolve(), cause: 'explicit');
+      if (failure != null) {
+        // The host asked for this route and hears about the failure, but the
+        // Session still publishes it and retries like any other apply.
+        _publishAndConverge();
+        Error.throwWithStackTrace(failure.error, failure.stack);
+      }
     });
   }
 
@@ -1078,32 +1073,11 @@ final class Session {
         return;
       }
       _endpoints = endpoints;
-      try {
-        await _applyResolution(
-          _resolver.resolve(
-            catalog: _catalog,
-            preference: _endpoints,
-            requireCapture: direction.hasCapture,
-            requireRender: direction.hasPlayback,
-            explicitCaptureId: _explicitCaptureId,
-            explicitRenderId: _explicitRenderId,
-            unusableCombinations: _unusableCombinations,
-          ),
-          cause: 'preference',
-        );
-      } on Object catch (error, stack) {
-        _logger.warning(
-          PipelineLog.line(PipelineLog.preferenceBound, {
-            'result': 'selectFailed',
-          }),
-          error,
-          stack,
-        );
-        _publishStatus(_computeStatus());
-        if (!diagnostics.observedMatchesDesired && _hasObservedRoute) {
-          _scheduleConvergence();
-        }
-      }
+      await _applyResolutionOrRetry(
+        _resolve(),
+        cause: 'preference',
+        event: PipelineLog.preferenceBound,
+      );
     });
   }
 
@@ -1527,17 +1501,10 @@ final class Session {
     }
     unawaited(
       _enqueue(() {
-        return _applyResolution(
-          _resolver.resolve(
-            catalog: _catalog,
-            preference: _endpoints,
-            requireCapture: direction.hasCapture,
-            requireRender: direction.hasPlayback,
-            explicitCaptureId: _explicitCaptureId,
-            explicitRenderId: _explicitRenderId,
-            unusableCombinations: _unusableCombinations,
-          ),
+        return _applyResolutionOrRetry(
+          _resolve(),
           cause: _preferenceControlled ? 'preference' : 'catalog',
+          event: PipelineLog.catalog,
         );
       }),
     );
@@ -1563,12 +1530,62 @@ final class Session {
     }
   }
 
-  Future<void> _applyResolution(
+  PreferenceResolution _resolve() => _resolver.resolve(
+    catalog: _catalog,
+    preference: _endpoints,
+    requireCapture: direction.hasCapture,
+    requireRender: direction.hasPlayback,
+    explicitCaptureId: _explicitCaptureId,
+    explicitRenderId: _explicitRenderId,
+    unusableCombinations: _unusableCombinations,
+  );
+
+  /// [_applyResolution] for the callers no host call waits on: a bound
+  /// preference, a catalog push, and the convergence walk-on.
+  ///
+  /// A failed native route change is an expected failure, not a crash. It is
+  /// logged under [event] at Warning, the status is published from the new
+  /// Desired Pair, and convergence is re-armed (see [_publishAndConverge]).
+  /// [select] reports the same failure to the host instead of logging it.
+  /// Only the native call is guarded: a bug in the resolver or in adopting
+  /// its result is not a route failure and propagates.
+  Future<void> _applyResolutionOrRetry(
+    PreferenceResolution resolution, {
+    required String cause,
+    required String event,
+  }) async {
+    final failure = await _applyResolution(resolution, cause: cause);
+    if (failure == null) {
+      return;
+    }
+    _logger.warning(
+      PipelineLog.line(event, {'result': 'selectFailed'}),
+      failure.error,
+      failure.stack,
+    );
+    _publishAndConverge();
+  }
+
+  /// Publishes the status for the current Desired Pair and, when the OS route
+  /// differs from it, re-arms convergence. Convergence needs an Observed
+  /// route, so before the first OS route event a failed apply is published
+  /// as converging and nothing is armed (the same gate as a successful
+  /// apply).
+  void _publishAndConverge() {
+    _publishStatus(_computeStatus());
+    if (!diagnostics.observedMatchesDesired && _hasObservedRoute) {
+      _scheduleConvergence();
+    }
+  }
+
+  /// Applies [resolution]. Returns the native route failure as a value, or
+  /// `null` when the route was applied, left alone, or not needed.
+  Future<_SelectFailure?> _applyResolution(
     PreferenceResolution resolution, {
     required String cause,
   }) async {
     if (_stopped || _stopping) {
-      return;
+      return null;
     }
     _preferenceControlled = resolution.preferenceControlled;
     if (resolution.exhausted) {
@@ -1577,7 +1594,7 @@ final class Session {
       _generation++;
       _log(PipelineLog.desired, _routeFields(_desired, cause: cause));
       _publishStatus(_computeStatus());
-      return;
+      return null;
     }
     final changed = resolution.desired != _desired;
     _desired = resolution.desired;
@@ -1592,16 +1609,23 @@ final class Session {
       _applied = _desired;
       _resetConvergence();
       _log(PipelineLog.applied, _routeFields(_applied, cause: cause));
-      await _platform.selectEndpoints(
-        captureId: direction.hasCapture ? _applied.captureId : null,
-        renderId: direction.hasPlayback ? _applied.renderId : null,
-      );
+      try {
+        await _platform.selectEndpoints(
+          captureId: direction.hasCapture ? _applied.captureId : null,
+          renderId: direction.hasPlayback ? _applied.renderId : null,
+        );
+      } on Exception catch (error, stack) {
+        return _SelectFailure(error, stack);
+      } on Error {
+        // A bug is not a route failure and stays loud, but it must not leave
+        // a stale status and no retry behind it.
+        _publishAndConverge();
+        rethrow;
+      }
       _adoptNativeFormats(_platform.lastNativeFormats);
     }
-    _publishStatus(_computeStatus());
-    if (!diagnostics.observedMatchesDesired && _hasObservedRoute) {
-      _scheduleConvergence();
-    }
+    _publishAndConverge();
+    return null;
   }
 
   SessionStatus _computeStatus() {
@@ -1938,26 +1962,35 @@ final class Session {
       'maxAttempts': maxConvergenceAttempts,
     });
     try {
-      await _platform.selectEndpoints(
-        captureId: direction.hasCapture ? _applied.captureId : null,
-        renderId: direction.hasPlayback ? _applied.renderId : null,
-      );
-      _adoptNativeFormats(_platform.lastNativeFormats);
-    } on Object catch (error, stack) {
-      _logger.warning(
-        PipelineLog.line(PipelineLog.applied, {
-          'result': 'selectFailed',
-          'attempt': _convergenceAttempts,
-        }),
-        error,
-        stack,
-      );
-    }
-    _publishStatus(_computeStatus());
-    if (!diagnostics.observedMatchesDesired) {
-      _scheduleConvergence();
-    } else {
-      _resetConvergence();
+      var failed = false;
+      try {
+        await _platform.selectEndpoints(
+          captureId: direction.hasCapture ? _applied.captureId : null,
+          renderId: direction.hasPlayback ? _applied.renderId : null,
+        );
+      } on Exception catch (error, stack) {
+        _logger.warning(
+          PipelineLog.line(PipelineLog.applied, {
+            'result': 'selectFailed',
+            'attempt': _convergenceAttempts,
+          }),
+          error,
+          stack,
+        );
+        failed = true;
+      }
+      if (!failed) {
+        _adoptNativeFormats(_platform.lastNativeFormats);
+      }
+    } finally {
+      // A bug (an Error) propagates, but the next attempt is still armed so
+      // convergence does not stall behind it.
+      _publishStatus(_computeStatus());
+      if (!diagnostics.observedMatchesDesired) {
+        _scheduleConvergence();
+      } else {
+        _resetConvergence();
+      }
     }
   }
 
@@ -1975,22 +2008,15 @@ final class Session {
         'renderId': combination.renderId,
         'captureId': combination.captureId,
       });
-      final next = _resolver.resolve(
-        catalog: _catalog,
-        preference: _endpoints,
-        requireCapture: direction.hasCapture,
-        requireRender: direction.hasPlayback,
-        explicitCaptureId: _explicitCaptureId,
-        explicitRenderId: _explicitRenderId,
-        unusableCombinations: _unusableCombinations,
-      );
+      final next = _resolve();
       final captureOk = !direction.hasCapture || next.desired.captureId != null;
       final renderOk = !direction.hasPlayback || next.desired.renderId != null;
       if (next.exhausted ||
           (captureOk && renderOk && next.desired != _desired)) {
-        await _applyResolution(
+        await _applyResolutionOrRetry(
           next,
           cause: _preferenceControlled ? 'preference' : 'explicit',
+          event: PipelineLog.applied,
         );
         return;
       }
@@ -2066,3 +2092,12 @@ final class Session {
 }
 
 enum _ParkReason { user, coverage, interruption }
+
+/// A native route change the platform refused, kept as a value so only the
+/// native call is guarded and its error can still reach the host.
+final class _SelectFailure {
+  const _SelectFailure(this.error, this.stack);
+
+  final Exception error;
+  final StackTrace stack;
+}
