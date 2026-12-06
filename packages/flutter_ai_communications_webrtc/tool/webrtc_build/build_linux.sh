@@ -1,78 +1,112 @@
 #!/usr/bin/env bash
 # Own-host build of UNMODIFIED Google libwebrtc for Linux (A6a, ADR-0036).
 #
-#   tool/webrtc_build/build_linux.sh [--cpu x64|arm64] [--stage STAGE] ...
+#   tool/webrtc_build/build_linux.sh [--stage STAGE] [--jobs N] ...
 #
 # Fetches depot_tools, syncs the pinned commit of branch-heads/7871 (m150),
-# writes gn/linux-<cpu>.gn as args.gn, builds libwebrtc.a with Chromium's own
+# writes gn/linux-x64.gn as args.gn, builds libwebrtc.a with Chromium's own
 # clang and libc++, and packages a versioned tarball with the public headers,
-# the libc++ headers, build info, and a sha256 manifest.
+# the libc++ headers, licences, build info, and a sha256 manifest.
 #
 # Rules this script keeps (ADR-0036, F21):
 #   * gn args only. No patch is ever applied to the checkout.
 #   * No cloud or paid runner. It runs on the machine you start it on.
-#   * One heavy job at a time (a lock file), niced, with a memory watchdog.
+#   * One heavy job at a time (a host-wide lock), niced, with a memory watchdog.
 #   * Build output lives outside the git worktree (default /repos/webrtc-build).
 #
 # See README.md for usage, sizes and the runtime.
 set -euo pipefail
+export LC_ALL=C        # one sort order everywhere (object lists, tar)
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=pin.env
 source "$HERE/pin.env"
+
+fatal() { printf '[webrtc-build] ERROR: %s\n' "$*" >&2; exit 1; }
 
 # --- Configuration (all overridable from the environment) -------------------
 WORK="${FAC_WEBRTC_WORK:-/repos/webrtc-build}"
 CPU="x64"
 STAGE="all"                       # all | preflight | fetch | gen | build | package
 JOBS="${FAC_WEBRTC_JOBS:-10}"     # ninja parallelism; this host is shared
-BUILD_REV="${FAC_WEBRTC_BUILD_REV:-1}"   # bump when gn args change at the same commit
+BUILD_REV="${FAC_WEBRTC_BUILD_REV:-2}"   # bump when gn args or packaging change at the same commit
 MIN_FREE_GIB_DISK="${FAC_WEBRTC_MIN_DISK_GIB:-25}"
 MIN_AVAIL_GIB_START="${FAC_WEBRTC_MIN_MEM_GIB:-16}"
-PAUSE_BELOW_GIB="${FAC_WEBRTC_PAUSE_BELOW_GIB:-8}"    # SIGSTOP our build under this
-RESUME_ABOVE_GIB="${FAC_WEBRTC_RESUME_ABOVE_GIB:-11}" # SIGCONT above this
+PAUSE_BELOW_GIB="${FAC_WEBRTC_PAUSE_BELOW_GIB:-8}"    # stop our build's session under this
+RESUME_ABOVE_GIB="${FAC_WEBRTC_RESUME_ABOVE_GIB:-11}" # continue it above this
+# One heavy job at a time on the whole host, whatever the work dir.
+LOCK_FILE="${FAC_WEBRTC_LOCK:-/tmp/fac-webrtc-build.lock}"
 RESOLVE_ONLY=0
+
 # The //:webrtc target does not link the builtin video encoder/decoder factories
 # (CreateBuiltinVideoEncoderFactory / ...DecoderFactory) on m150, and FAC needs
 # them for VP8/VP9 in phase B. They are stock gn targets of the same checkout;
 # their objects are appended to libwebrtc.a at package time. No patch, no new
-# gn target.
+# gn target. Only objects of these gn targets are appended (never test/ or
+# fake_* objects).
 EXTRA_TARGETS=(api/video_codecs:builtin_video_encoder_factory api/video_codecs:builtin_video_decoder_factory)
-# Chromium's libc++ and libc++abi (the std::__Cr runtime: operator new, verbose
-# abort, exceptions' support). Chromium adds them when it links an executable, so
-# //:webrtc leaves them out. The shim's shared library needs them in the archive;
-# they are namespaced __Cr and cannot clash with the host's libstdc++.
+EXTRA_OBJECT_ALLOW='^obj/(api/video_codecs/(builtin_video_(en|de)coder_factory|rtc_software_fallback_wrappers)|media/(rtc_internal_video_codecs|rtc_simulcast_encoder_adapter))/'
+EXTRA_OBJECT_DENY='(^obj/test/|/fake_)'
+# Chromium's libc++ and libc++abi. Chromium adds them when it links an
+# executable, so //:webrtc leaves them out; the shim's shared library needs them
+# in the archive. Only libc++'s C++ symbols are namespaced (std::__Cr). The
+# libc++abi runtime is NOT: __cxa_*, __gxx_personality_v0, _Znwm/_ZdlPv
+# (operator new/delete) and the std::exception typeinfo keep their global names
+# and would interpose libstdc++'s. Phase 2 must link fac_rtc with -nostdlib++
+# and --exclude-libs,ALL and never link libstdc++ into it.
 RUNTIME_TARGETS=(buildtools/third_party/libc++ buildtools/third_party/libc++abi)
 
 usage() {
-  sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   cat <<EOF
 
 Options:
-  --cpu x64|arm64     Target CPU (default x64). arm64 cross-builds on an x64 host.
+  --cpu x64           Target CPU. Only x64 is supported (arm64 was never built or tested).
   --stage STAGE       all (default), preflight, fetch, gen, build or package.
   --jobs N            ninja parallelism (default $JOBS).
-  --work DIR          Work root (default $WORK).
+  --work DIR          Work root (default $WORK). Must be outside the git worktree.
   --resolve-latest    Print the current head of $WEBRTC_BRANCH and exit.
-Environment: FAC_WEBRTC_WORK, FAC_WEBRTC_JOBS, FAC_WEBRTC_BUILD_REV,
+Environment: FAC_WEBRTC_WORK, FAC_WEBRTC_JOBS, FAC_WEBRTC_BUILD_REV, FAC_WEBRTC_LOCK,
   FAC_WEBRTC_MIN_DISK_GIB, FAC_WEBRTC_MIN_MEM_GIB, FAC_WEBRTC_PAUSE_BELOW_GIB,
-  FAC_WEBRTC_RESUME_ABOVE_GIB.
+  FAC_WEBRTC_RESUME_ABOVE_GIB (all numbers are non-negative integers).
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --cpu) CPU="$2"; shift 2 ;;
-    --stage) STAGE="$2"; shift 2 ;;
-    --jobs) JOBS="$2"; shift 2 ;;
-    --work) WORK="$2"; shift 2 ;;
+    --cpu) CPU="${2:?--cpu needs a value}"; shift 2 ;;
+    --stage) STAGE="${2:?--stage needs a value}"; shift 2 ;;
+    --jobs) JOBS="${2:?--jobs needs a value}"; shift 2 ;;
+    --work) WORK="${2:?--work needs a value}"; shift 2 ;;
     --resolve-latest) RESOLVE_ONLY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
 
-case "$CPU" in x64|arm64) ;; *) echo "unsupported --cpu $CPU" >&2; exit 2 ;; esac
+# --- Validate input before anything touches the disk -------------------------
+for v in JOBS BUILD_REV MIN_FREE_GIB_DISK MIN_AVAIL_GIB_START PAUSE_BELOW_GIB RESUME_ABOVE_GIB; do
+  [[ "${!v}" =~ ^[0-9]+$ ]] || fatal "$v must be a non-negative integer, got '${!v}'"
+done
+(( JOBS >= 1 )) || fatal "JOBS must be at least 1"
+(( RESUME_ABOVE_GIB > PAUSE_BELOW_GIB )) || fatal "RESUME_ABOVE_GIB must be greater than PAUSE_BELOW_GIB"
+[[ "$CPU" == x64 ]] || fatal "--cpu $CPU is not supported: .gclient sets no target_cpu and arm64 was never built or tested. Only x64 works."
+case "$STAGE" in all|preflight|fetch|gen|build|package) ;; *) fatal "unknown stage $STAGE" ;; esac
+
+if [[ "$RESOLVE_ONLY" == 1 ]]; then
+  git ls-remote https://webrtc.googlesource.com/src "refs/$WEBRTC_BRANCH"
+  exit 0
+fi
+
+# Build output must never land in the git worktree. Checked for every stage,
+# before the first mkdir and before the lock.
+WORK="$(realpath -m -- "$WORK")"
+REPO_TOP="$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null || true)"
+if [[ -n "$REPO_TOP" ]]; then
+  case "$WORK/" in
+    "$REPO_TOP"/*) fatal "$WORK is inside the git worktree $REPO_TOP; build output must stay outside it" ;;
+  esac
+fi
 
 TARGET="linux-$CPU"
 DEPOT="$WORK/depot_tools"
@@ -88,14 +122,38 @@ die() { log "ERROR: $*"; exit 1; }
 mem_avail_kib() { awk '/^MemAvailable:/ {print $2}' /proc/meminfo; }
 gib() { awk -v k="$1" 'BEGIN { printf "%.1f", k / 1048576 }'; }
 
-if [[ "$RESOLVE_ONLY" == 1 ]]; then
-  git ls-remote https://webrtc.googlesource.com/src "refs/$WEBRTC_BRANCH"
-  exit 0
-fi
+# --- One heavy job at a time, host-wide ----------------------------------------
+# The lock file is world-writable so any user can take it. fd 9 stays open in the
+# children we start (gclient, ninja): the lock is held for as long as a heavy
+# process of this build lives, even if this script is killed with SIGKILL.
+old_umask="$(umask)"; umask 000
+exec 9>>"$LOCK_FILE"
+umask "$old_umask"
+flock -n 9 || die "another build holds $LOCK_FILE; run one heavy job at a time"
 
-# --- One heavy job at a time -------------------------------------------------
-exec 9>"$WORK/.build.lock"
-flock -n 9 || die "another build holds $WORK/.build.lock; run one heavy job at a time"
+# --- Our own build session (ninja + compilers), and cleanup -----------------------
+NINJA_SID=""
+session_signal() { # SIGNAL: signal exactly our build's session, never by name
+  [[ -n "$NINJA_SID" && "$NINJA_SID" -gt 1 ]] || return 0
+  pkill "-$1" -s "$NINJA_SID" 2>/dev/null || true
+}
+cleanup() {
+  local rc=$?
+  trap - EXIT INT TERM
+  if [[ -n "$NINJA_SID" ]]; then
+    log "cleanup: stopping the build session $NINJA_SID (exit $rc)"
+    session_signal CONT       # a stopped process cannot handle TERM
+    session_signal TERM
+    for _ in $(seq 1 30); do pgrep -s "$NINJA_SID" >/dev/null 2>&1 || break; sleep 1; done
+    session_signal KILL
+    NINJA_SID=""
+    rm -f "$WORK/.ninja.sid"
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # --- preflight ---------------------------------------------------------------
 preflight() {
@@ -111,14 +169,41 @@ preflight() {
   if (( free_kib < MIN_FREE_GIB_DISK * 1048576 )); then
     die "only $(gib "$free_kib") GiB free on the volume of $WORK, need >= $MIN_FREE_GIB_DISK"
   fi
-  case "$(cd "$WORK" && pwd -P)" in
-    "$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null || echo /nonexistent)"*)
-      die "$WORK is inside the git worktree; build output must stay outside it" ;;
-  esac
-  for tool in git curl python3 tar xz sha256sum flock; do
+  local tool
+  for tool in git curl python3 tar xz sha256sum flock pkill pgrep realpath; do
     command -v "$tool" >/dev/null || die "missing host tool: $tool"
   done
   log "preflight ok: $(gib "$avail_kib") GiB memory available, $(gib "$free_kib") GiB disk free"
+}
+
+use_depot() {
+  export PATH="$DEPOT:$PATH"
+  export DEPOT_TOOLS_UPDATE=0            # keep the pinned depot_tools; no self-update
+  export DEPOT_TOOLS_METRICS=0
+  export GCLIENT_PY3=1
+}
+
+# The checkout is the pin, all of it: HEAD of src, and every dependency clean.
+ACTUAL_HEAD=""
+verify_checkout() {
+  use_depot
+  [[ -d "$SRC/.git" || -f "$SRC/.git" ]] || die "no checkout at $SRC; run the fetch stage first"
+  ACTUAL_HEAD="$(git -C "$SRC" rev-parse HEAD)"
+  [[ "$ACTUAL_HEAD" == "$WEBRTC_COMMIT" ]] || die "checkout is at $ACTUAL_HEAD, not the pin $WEBRTC_COMMIT"
+  local dirty
+  dirty="$(cd "$CHECKOUT" && gclient recurse --no-progress -j4 git status --porcelain --untracked-files=no 2>&1 \
+             | grep -vE '^(________|Skipped missing)' | grep -v '^[[:space:]]*$' || true)"
+  [[ -z "$dirty" ]] || die "a checkout (src or a dependency) is modified or unreadable; libwebrtc must be built unmodified:
+$dirty"
+  # Every git dependency sits at the revision DEPS names (src itself differs by form).
+  local want got
+  # (cipd and gcs dependencies print differently in revinfo -a: the resolved
+  # instance ids; they are shipped in gclient-revinfo.txt, not compared here.)
+  want="$(cd "$CHECKOUT" && gclient revinfo 2>/dev/null | grep 'googlesource.com/' | grep -v '^src: ' | sort)"
+  got="$(cd "$CHECKOUT" && gclient revinfo -a 2>/dev/null | grep 'googlesource.com/' | grep -v '^src: ' | sort)"
+  [[ -n "$want" ]] || die "gclient revinfo listed no git dependencies"
+  [[ "$want" == "$got" ]] || die "a dependency is not at the revision DEPS names; run the fetch stage"
+  log "checkout verified: src at $ACTUAL_HEAD, all dependencies clean and at their DEPS revisions"
 }
 
 # --- fetch: depot_tools + the pinned checkout ---------------------------------
@@ -129,19 +214,18 @@ fetch() {
   fi
   git -C "$DEPOT" fetch --quiet origin
   git -C "$DEPOT" checkout --quiet --force "$DEPOT_TOOLS_COMMIT"
-  log "depot_tools at $(git -C "$DEPOT" rev-parse HEAD)"
-  # One-time bootstrap of depot_tools' own python and cipd (gn/ninja wrappers
-  # need python3_bin_reldir.txt). It may complain about luci-auth (an optional
-  # metrics/auth helper); the files the build needs are still created.
+  [[ "$(git -C "$DEPOT" rev-parse HEAD)" == "$DEPOT_TOOLS_COMMIT" ]] || die "depot_tools is not at the pin $DEPOT_TOOLS_COMMIT"
+  log "depot_tools at $DEPOT_TOOLS_COMMIT"
+  use_depot
+  # One-time bootstrap of depot_tools' own python and cipd; gn and ninja wrappers
+  # need python3_bin_reldir.txt. It exits 0 and may print a harmless luci-auth
+  # traceback (an optional auth helper); a real failure stops the script.
   if [[ ! -f "$DEPOT/python3_bin_reldir.txt" ]]; then
     log "depot_tools ensure_bootstrap"
-    DEPOT_TOOLS_UPDATE=1 "$DEPOT/ensure_bootstrap" >>"$LOGS/depot-bootstrap.log" 2>&1 || true
-    [[ -f "$DEPOT/python3_bin_reldir.txt" ]] || die "depot_tools bootstrap failed; see $LOGS/depot-bootstrap.log"
+    "$DEPOT/ensure_bootstrap" >>"$LOGS/depot-bootstrap.log" 2>&1 \
+      || die "depot_tools bootstrap failed; see $LOGS/depot-bootstrap.log"
+    [[ -f "$DEPOT/python3_bin_reldir.txt" ]] || die "depot_tools bootstrap left no python3_bin_reldir.txt; see $LOGS/depot-bootstrap.log"
   fi
-  export PATH="$DEPOT:$PATH"
-  export DEPOT_TOOLS_UPDATE=0            # keep the pinned depot_tools; no self-update
-  export GCLIENT_PY3=1
-  export DEPOT_TOOLS_METRICS=0
 
   mkdir -p "$CHECKOUT"
   cat >"$CHECKOUT/.gclient" <<EOF
@@ -163,35 +247,30 @@ EOF
   (cd "$CHECKOUT" && nice -n 10 ionice -c3 gclient sync \
       --nohooks --no-history --with_branch_heads --delete_unversioned_trees \
       --revision "src@$WEBRTC_COMMIT") 2>&1 | tee -a "$LOGS/gclient-sync.log"
-  local head
-  head="$(git -C "$SRC" rev-parse HEAD)"
-  [[ "$head" == "$WEBRTC_COMMIT" ]] || die "checkout is at $head, not the pin $WEBRTC_COMMIT"
-  if [[ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]]; then
-    die "the checkout has local modifications; libwebrtc must be built unmodified"
-  fi
-  log "gclient runhooks (toolchain, sysroot, gn binaries)"
+  verify_checkout
+  log "gclient runhooks (toolchain, sysroot, gn binaries; see README for what they download)"
   (cd "$CHECKOUT" && nice -n 10 ionice -c3 gclient runhooks) 2>&1 | tee -a "$LOGS/gclient-hooks.log"
-}
-
-use_depot() {
-  export PATH="$DEPOT:$PATH"
-  export DEPOT_TOOLS_UPDATE=0
-  export DEPOT_TOOLS_METRICS=0
 }
 
 # --- gen -----------------------------------------------------------------------
 gen() {
   use_depot
+  [[ -d "$SRC" ]] || die "no checkout at $SRC; run the fetch stage first"
   mkdir -p "$OUT"
   sed "s/@TARGET_CPU@/$CPU/g" "$HERE/gn/linux-x64.gn" >"$OUT/args.gn"
   log "gn gen $OUT"
   (cd "$SRC" && gn gen "out/$TARGET") 2>&1 | tee -a "$LOGS/gn-gen-$TARGET.log"
-  (cd "$SRC" && gn args "out/$TARGET" --list --short) >"$LOGS/gn-args-resolved-$TARGET.txt" 2>&1 || true
+  (cd "$SRC" && gn args "out/$TARGET" --list --short) >"$LOGS/gn-args-resolved-$TARGET.txt" 2>&1 \
+    || log "warning: could not list the resolved gn args"
 }
 
 # --- build, with a watchdog ----------------------------------------------------
 build() {
   use_depot
+  verify_checkout
+  [[ -f "$OUT/args.gn" ]] || die "no $OUT/args.gn; run the gen stage first"
+  diff -q <(sed "s/@TARGET_CPU@/$CPU/g" "$HERE/gn/linux-x64.gn") "$OUT/args.gn" >/dev/null \
+    || die "$OUT/args.gn differs from gn/linux-x64.gn; run the gen stage first"
   local metrics="$LOGS/build-metrics-$TARGET.txt"
   local samples="$LOGS/build-samples-$TARGET.csv"
   : >"$samples"
@@ -200,12 +279,21 @@ build() {
   local pause_kib=$(( PAUSE_BELOW_GIB * 1048576 ))
   local resume_kib=$(( RESUME_ABOVE_GIB * 1048576 ))
 
-  # ninja runs in its own session so the watchdog can stop and resume exactly
+  # ninja runs in its own session. ninja puts every compiler in its own process
+  # GROUP, so a group signal would reach ninja alone; the watchdog and the
+  # cleanup trap therefore signal the whole SESSION (pkill -s), which is exactly
   # our build and nothing else on this shared host.
   log "ninja -C out/$TARGET webrtc ${EXTRA_TARGETS[*]} ${RUNTIME_TARGETS[*]} -j $JOBS (nice 10, ionice idle)"
   (cd "$SRC" && exec setsid nice -n 10 ionice -c3 ninja -C "out/$TARGET" -j "$JOBS" webrtc "${EXTRA_TARGETS[@]}" "${RUNTIME_TARGETS[@]}") \
     >>"$LOGS/ninja-$TARGET.log" 2>&1 &
   local pid=$!
+  # setsid execs in place when it is not a group leader, so the pid is the session id.
+  if [[ "$(ps -o sid= -p "$pid" 2>/dev/null | tr -d ' ')" != "$pid" ]]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    die "the build did not start as its own session leader; refusing to run without session control"
+  fi
+  NINJA_SID="$pid"
+  echo "$pid" >"$WORK/.ninja.sid"
   local paused=0 pause_count=0 min_avail=999999999 peak_rss_kib=0
   while kill -0 "$pid" 2>/dev/null; do
     local avail rss
@@ -216,18 +304,20 @@ build() {
     (( rss > peak_rss_kib )) && peak_rss_kib="$rss"
     printf '%s,%s,%s,%s\n' "$(date +%s)" "$avail" "$rss" "$paused" >>"$samples"
     if (( paused == 0 && avail < pause_kib )); then
-      log "WATCHDOG: only $(gib "$avail") GiB available (< $PAUSE_BELOW_GIB); pausing our build (session $pid)"
-      kill -STOP -- "-$pid" 2>/dev/null || true
+      log "WATCHDOG: only $(gib "$avail") GiB available (< $PAUSE_BELOW_GIB); stopping our build session $pid"
+      session_signal STOP
       paused=1; pause_count=$(( pause_count + 1 ))
     elif (( paused == 1 && avail > resume_kib )); then
-      log "WATCHDOG: $(gib "$avail") GiB available again; resuming"
-      kill -CONT -- "-$pid" 2>/dev/null || true
+      log "WATCHDOG: $(gib "$avail") GiB available again; continuing our build session"
+      session_signal CONT
       paused=0
     fi
     sleep 5
   done
   local rc=0
   wait "$pid" || rc=$?
+  NINJA_SID=""
+  rm -f "$WORK/.ninja.sid"
   t1="$(date +%s)"
   {
     echo "target=$TARGET jobs=$JOBS"
@@ -244,7 +334,10 @@ build() {
 # --- package ---------------------------------------------------------------------
 package() {
   use_depot
+  verify_checkout
   [[ -f "$OUT/obj/libwebrtc.a" ]] || die "no libwebrtc.a; run the build stage first"
+  diff -q <(sed "s/@TARGET_CPU@/$CPU/g" "$HERE/gn/linux-x64.gn") "$OUT/args.gn" >/dev/null \
+    || die "$OUT/args.gn differs from gn/linux-x64.gn: the build is not what the archive would claim"
   # A thin archive stores paths to object files; it is not relocatable.
   [[ "$(head -c 8 "$OUT/obj/libwebrtc.a")" == '!<arch>' ]] || die "libwebrtc.a is a thin archive"
 
@@ -258,22 +351,32 @@ package() {
   mkdir -p "$stage_dir/lib" "$stage_dir/include" "$stage_dir/include-libcxx" "$stage_dir/licenses"
   log "packaging $name"
 
+  # --- libwebrtc.a: //:webrtc plus stock objects of the extra targets ---
   cp "$OUT/obj/libwebrtc.a" "$stage_dir/lib/libwebrtc.a"
-  # Append the stock objects of EXTRA_TARGETS that //:webrtc does not contain.
-  # Object files only, byte-identical to the build's output.
-  local extras="$WORK/package/$name.extra-objects.txt"
-  mkdir -p "$WORK/package"
-  (cd "$SRC" && export LC_ALL=C
-   comm -23 <(ninja -C "out/$TARGET" -t inputs "${EXTRA_TARGETS[@]}" | grep '\.o$' | sort -u) \
-            <(ninja -C "out/$TARGET" -t inputs webrtc | grep '\.o$' | sort -u)
-   # The libc++ runtime is a dependency of //:webrtc but not part of its archive.
-   ninja -C "out/$TARGET" -t inputs "${RUNTIME_TARGETS[@]}" | grep '\.o$' | sort -u) >"$extras"
-  [[ -s "$extras" ]] || die "no extra objects found"
-  log "appending $(wc -l <"$extras") objects of ${EXTRA_TARGETS[*]} ${RUNTIME_TARGETS[*]} to libwebrtc.a"
-  (cd "$OUT" && xargs -a "$extras" "$SRC/third_party/llvm-build/Release+Asserts/bin/llvm-ar" qs "$stage_dir/lib/libwebrtc.a")
+  local extras="$stage_dir/extra-objects.txt" excluded="$WORK/package/$name.excluded-objects.txt"
+  # Objects of the extra targets that //:webrtc does not already contain.
+  local missing_objs
+  missing_objs="$(cd "$SRC" &&
+    comm -23 <(ninja -C "out/$TARGET" -t inputs "${EXTRA_TARGETS[@]}" | grep '\.o$' | sort -u) \
+             <(ninja -C "out/$TARGET" -t inputs webrtc | grep '\.o$' | sort -u))"
+  {
+    echo "# Objects appended to lib/libwebrtc.a (paths relative to out/$TARGET). Stock build outputs, unmodified."
+    echo "# Video factories: objects of ${EXTRA_TARGETS[*]} that //:webrtc does not contain."
+    grep -E "$EXTRA_OBJECT_ALLOW" <<<"$missing_objs" | grep -vE "$EXTRA_OBJECT_DENY" || true
+    echo "# libc++ and libc++abi runtime: all objects of ${RUNTIME_TARGETS[*]}."
+    (cd "$SRC" && ninja -C "out/$TARGET" -t inputs "${RUNTIME_TARGETS[@]}" | grep '\.o$' | sort -u)
+  } >"$extras"
+  { grep -vE "$EXTRA_OBJECT_ALLOW" <<<"$missing_objs" || true
+    grep -E "$EXTRA_OBJECT_DENY" <<<"$missing_objs" || true; } | sort -u >"$excluded"
+  local n_video n_runtime
+  n_video="$(awk '/^# libc\+\+ and libc\+\+abi/ {exit} !/^#/ {n++} END {print n + 0}' "$extras")"
+  n_runtime="$(awk '/^# libc\+\+ and libc\+\+abi/ {on=1; next} on && !/^#/ {n++} END {print n + 0}' "$extras")"
+  (( n_video > 0 && n_runtime > 0 )) || die "no extra objects found (video $n_video, runtime $n_runtime)"
+  log "appending $n_video video-factory objects and $n_runtime libc++/libc++abi runtime objects; excluded (not shipped): $(tr '\n' ' ' <"$excluded")"
+  (cd "$OUT" && grep -v '^#' "$extras" | xargs "$SRC/third_party/llvm-build/Release+Asserts/bin/llvm-ar" qs "$stage_dir/lib/libwebrtc.a")
   [[ "$(head -c 8 "$stage_dir/lib/libwebrtc.a")" == '!<arch>' ]] || die "merged libwebrtc.a is not a fat archive"
 
-  # Public headers: every .h/.inc under the directories the native API pulls in.
+  # --- Public headers: every .h/.inc under the directories the native API pulls in. ---
   (cd "$SRC" && find api audio call common_audio common_video logging media modules \
       p2p pc rtc_base system_wrappers video \
       third_party/abseil-cpp/absl third_party/libyuv/include \
@@ -286,18 +389,18 @@ package() {
       | tar --null -T - -cf -) | tar -x -C "$stage_dir/include"
   fi
 
-  # libc++ headers: the archive is std::__Cr; the shim must compile against these.
+  # --- libc++ headers: the archive is std::__Cr; the shim must compile against these. ---
   cp -r "$SRC/third_party/libc++/src/include/." "$stage_dir/include-libcxx/"
-  cp -r "$SRC/third_party/libc++abi/src/include/." "$stage_dir/include-libcxx/" 2>/dev/null || true
-  cp "$SRC"/buildtools/third_party/libc++/__config_site "$stage_dir/include-libcxx/"
-  for f in "$SRC"/buildtools/third_party/libc++/__assertion_handler; do
-    [[ -f "$f" ]] && cp "$f" "$stage_dir/include-libcxx/"
-  done
+  cp -r "$SRC/third_party/libc++abi/src/include/." "$stage_dir/include-libcxx/"
+  cp "$SRC/buildtools/third_party/libc++/__config_site" "$stage_dir/include-libcxx/"
+  [[ -f "$SRC/buildtools/third_party/libc++/__assertion_handler" ]] \
+    && cp "$SRC/buildtools/third_party/libc++/__assertion_handler" "$stage_dir/include-libcxx/"
 
-  # Compile flags the shim must reuse (defines, libc++ include path, standard).
+  # --- Compile flags the shim must reuse (defines, libc++ include path, standard). ---
   {
     echo "# gn desc of //pc:peer_connection ($TARGET), all inherited values. Reuse the defines and the"
     echo "# libc++ include order (ABI-relevant: _LIBCPP_* and WEBRTC_* defines) when compiling the fac_rtc shim against this archive."
+    local what
     for what in defines cflags_cc include_dirs; do
       echo "$what"
       (cd "$SRC" && gn desc "out/$TARGET" //pc:peer_connection "$what" --all) 2>&1 | sed 's/^/  /'
@@ -305,36 +408,60 @@ package() {
   } >"$stage_dir/shim-compile-flags.txt"
 
   cp "$OUT/args.gn" "$stage_dir/args.gn"
-  [[ -f "$SRC/LICENSE" ]] && cp "$SRC/LICENSE" "$stage_dir/licenses/WEBRTC-LICENSE"
-  [[ -f "$SRC/PATENTS" ]] && cp "$SRC/PATENTS" "$stage_dir/licenses/WEBRTC-PATENTS"
-  [[ -f "$SRC/third_party/libc++/src/LICENSE.TXT" ]] && cp "$SRC/third_party/libc++/src/LICENSE.TXT" "$stage_dir/licenses/LIBCXX-LICENSE.TXT"
-  [[ -f "$SRC/third_party/boringssl/src/LICENSE" ]] && cp "$SRC/third_party/boringssl/src/LICENSE" "$stage_dir/licenses/BORINGSSL-LICENSE"
-  [[ -f "$SRC/third_party/opus/src/COPYING" ]] && cp "$SRC/third_party/opus/src/COPYING" "$stage_dir/licenses/OPUS-COPYING"
-  [[ -f "$SRC/third_party/libvpx/source/libvpx/LICENSE" ]] && cp "$SRC/third_party/libvpx/source/libvpx/LICENSE" "$stage_dir/licenses/LIBVPX-LICENSE"
-  [[ -f "$SRC/third_party/libyuv/LICENSE" ]] && cp "$SRC/third_party/libyuv/LICENSE" "$stage_dir/licenses/LIBYUV-LICENSE"
-  [[ -f "$SRC/third_party/abseil-cpp/LICENSE" ]] && cp "$SRC/third_party/abseil-cpp/LICENSE" "$stage_dir/licenses/ABSEIL-LICENSE"
+  (cd "$CHECKOUT" && gclient revinfo -a) >"$stage_dir/gclient-revinfo.txt" 2>/dev/null
+  [[ -s "$stage_dir/gclient-revinfo.txt" ]] || die "gclient revinfo produced nothing"
 
-  local clang_ver
+  # --- Licences: upstream's generator over the targets that make up the archive. ---
+  local lic_targets=(//:webrtc)
+  local t
+  for t in "${EXTRA_TARGETS[@]}" "${RUNTIME_TARGETS[@]}"; do lic_targets+=("//$t"); done
+  local lic_args=()
+  for t in "${lic_targets[@]}"; do lic_args+=(--target "$t"); done
+  (cd "$SRC" && python3 tools_webrtc/libs/generate_licenses.py "${lic_args[@]}" "$stage_dir/licenses" "out/$TARGET") \
+    >"$LOGS/licenses-$TARGET.log" 2>&1 || die "licence generation failed; see $LOGS/licenses-$TARGET.log"
+  [[ -s "$stage_dir/licenses/LICENSE.md" ]] || die "no licences/LICENSE.md was generated"
+  cp "$SRC/PATENTS" "$stage_dir/licenses/WEBRTC-PATENTS"
+  # Every third-party directory that contributes an object to the archive has a section.
+  local lib missing=""
+  while IFS= read -r lib; do
+    grep -qxF "# $lib" "$stage_dir/licenses/LICENSE.md" || missing="$missing $lib"
+  done < <( { cd "$SRC" &&
+              ninja -C "out/$TARGET" -t inputs webrtc "${EXTRA_TARGETS[@]}" "${RUNTIME_TARGETS[@]}" | grep '\.o$' \
+                | sed -nE 's#^obj/(.*/)?third_party/([^/]+)/.*#\2#p' | sort -u; } )
+  [[ -z "$missing" ]] || die "no licence section for third-party libraries with objects in the archive:$missing"
+  grep -E '^# ' "$stage_dir/licenses/LICENSE.md" | sed 's/^# //' | sort -u >"$stage_dir/licenses/LIBRARIES.txt"
+
+  local clang_ver tar_ver xz_ver extras_sha
   clang_ver="$("$SRC/third_party/llvm-build/Release+Asserts/bin/clang" --version 2>/dev/null | head -n1 || echo unknown)"
+  tar_ver="$(tar --version | head -n1)"
+  xz_ver="$(xz --version | head -n1)"
+  extras_sha="$(sha256sum "$extras" | awk '{print $1}')"
   cat >"$stage_dir/BUILD_INFO.txt" <<EOF
 name=$name
 libwebrtc_branch=$WEBRTC_BRANCH
-libwebrtc_commit=$WEBRTC_COMMIT
+libwebrtc_commit=$ACTUAL_HEAD
+libwebrtc_commit_pin=$WEBRTC_COMMIT
 libwebrtc_commit_position=refs/branch-heads/${WEBRTC_BRANCH_NUMBER}@{#$pos}
 milestone=$WEBRTC_MILESTONE
 fac_build_revision=$BUILD_REV
 target=$TARGET
 patches_applied=none
 depot_tools_commit=$DEPOT_TOOLS_COMMIT
+dependency_revisions=gclient-revinfo.txt
 toolchain=$clang_ver
 libcxx=chromium (std::__Cr ABI), headers in include-libcxx/
+extra_objects=extra-objects.txt ($n_video video-factory objects, $n_runtime libc++/libc++abi runtime objects), sha256 $extras_sha
+packaged_with_tar=$tar_ver
+packaged_with_xz=$xz_ver
 EOF
 
+  # --- Deterministic tarball: modes, order, owner, mtime and compression are fixed, ---
+  # --- so the sha256 does not depend on the umask or the user.                      ---
   local tarball="$ARTIFACTS/$name.tar.xz" mtime
   mtime="$(git -C "$SRC" log -1 --format=%ct)"
   log "tar + xz -> $tarball"
-  tar --sort=name --mtime="@$mtime" --owner=0 --group=0 --numeric-owner \
-      -C "$WORK/package" -cf - "$name" | nice -n 10 xz -T1 -6 >"$tarball"
+  tar --format=gnu --sort=name --mtime="@$mtime" --owner=0 --group=0 --numeric-owner \
+      --mode='a+rX,u+w,go-w' -C "$WORK/package" -cf - "$name" | nice -n 10 xz -T1 -6 >"$tarball"
   local sha size
   sha="$(sha256sum "$tarball" | awk '{print $1}')"
   size="$(stat -c %s "$tarball")"
@@ -346,7 +473,7 @@ EOF
   "sha256": "$sha",
   "size_bytes": $size,
   "libwebrtc_branch": "$WEBRTC_BRANCH",
-  "libwebrtc_commit": "$WEBRTC_COMMIT",
+  "libwebrtc_commit": "$ACTUAL_HEAD",
   "milestone": "$WEBRTC_MILESTONE",
   "target": "$TARGET",
   "patches_applied": "none",
@@ -368,6 +495,5 @@ case "$STAGE" in
   gen) gen ;;
   build) preflight; build ;;
   package) package ;;
-  *) die "unknown stage $STAGE" ;;
 esac
 log "done ($STAGE)"

@@ -14,8 +14,12 @@
 #      Windows 11 SDK and Debugging Tools for Windows installed.
 #   3. Write gn/windows-x64.gn as out\win-<cpu>\args.gn (@TARGET_CPU@ = x64 or
 #      arm64), `gn gen`, then `ninja -C out\win-<cpu> webrtc`. gn args only.
+#      Re-verify the pin before building and packaging, as build_linux.sh does
+#      (HEAD == WEBRTC_COMMIT, every dependency clean: gclient recurse git status).
 #   4. Package webrtc.lib (obj\webrtc.lib) with the public headers (same
-#      directory list as build_linux.sh), BUILD_INFO.txt, args.gn and licences
+#      directory list as build_linux.sh), BUILD_INFO.txt, args.gn, gclient revinfo -a
+#      and licences (tools_webrtc/libs/generate_licenses.py, same rule: a section for
+#      every third-party library with objects in the archive)
 #      into fac-libwebrtc-<ver>-r<rev>-windows-<cpu>.zip, plus a .sha256 file and
 #      a manifest.json with the same fields as the Linux manifest.
 #      No libc++ headers: use_custom_libcxx=false, so the shim uses the MSVC STL.
