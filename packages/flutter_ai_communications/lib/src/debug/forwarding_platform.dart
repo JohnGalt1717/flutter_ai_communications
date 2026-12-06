@@ -138,6 +138,15 @@ abstract class ForwardingPlatform extends FlutterAiCommunicationsPlatform {
       inner.requestCameraPermission();
 
   @override
+  Future<CameraPermission> requestCameraPermissionFor({
+    String? cameraId,
+    CameraPreference preference = const CameraPreference(),
+  }) => inner.requestCameraPermissionFor(
+    cameraId: cameraId,
+    preference: preference,
+  );
+
+  @override
   Future<NativeGraphStart> startCameraNative({
     String? cameraId,
     VideoFormat? videoFormat,
@@ -224,6 +233,10 @@ abstract class ForwardingPlatform extends FlutterAiCommunicationsPlatform {
       inner.requestScreenPermission();
 
   @override
+  Future<ScreenPermission> requestScreenPermissionFor(String sourceId) =>
+      inner.requestScreenPermissionFor(sourceId);
+
+  @override
   Future<NativeGraphStart> beginScreenPickNative() =>
       inner.beginScreenPickNative();
 
@@ -280,4 +293,33 @@ abstract class ForwardingPlatform extends FlutterAiCommunicationsPlatform {
 
   @override
   String? get lastScreenUnavailableReason => inner.lastScreenUnavailableReason;
+
+  @override
+  Set<InjectedVideoKind> get injectedVideoKinds => inner.injectedVideoKinds;
+
+  @override
+  Future<NativeGraphStart> startInjectedVideoNative(
+    InjectedVideoKind kind, {
+    required VideoFormat format,
+    bool enabled = true,
+    bool muted = false,
+  }) => inner.startInjectedVideoNative(
+    kind,
+    format: format,
+    enabled: enabled,
+    muted: muted,
+  );
+
+  @override
+  Future<bool> pushInjectedVideoFrameNative(
+    InjectedVideoKind kind, {
+    required Uint8List rgba,
+    required int width,
+    required int height,
+  }) => inner.pushInjectedVideoFrameNative(
+    kind,
+    rgba: rgba,
+    width: width,
+    height: height,
+  );
 }

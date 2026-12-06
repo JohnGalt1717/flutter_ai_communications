@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
@@ -158,39 +159,88 @@ final class MethodChannelCameraBackend implements CameraBackend {
         'enabled': enabled,
         'muted': muted,
       });
-      if (value is Map) {
-        final status = value['status'] as String? ?? 'started';
-        if (status != 'started') {
-          _lastSurface = null;
-          _lastFormat = null;
-          return status == 'failed'
-              ? NativeGraphStart.failed
-              : NativeGraphStart.unavailable;
-        }
-        final handle =
-            _readInt(value['textureId']) ?? _readInt(value['handle']);
-        final width = _readInt(value['width']);
-        final height = _readInt(value['height']);
-        _lastSurface = handle == null
-            ? null
-            : VideoSurface(handle: handle, width: width, height: height);
-        final frameRate = _readInt(value['frameRate']);
-        _lastFormat = width != null && height != null
-            ? VideoFormat(
-                width: width,
-                height: height,
-                frameRate: frameRate ?? 30,
-              )
-            : videoFormat ?? VideoFormat.defaultFormat;
-        return NativeGraphStart.started;
-      }
-      _lastSurface = null;
-      _lastFormat = null;
-      return NativeGraphStart.unavailable;
+      return _readStart(value, videoFormat);
     } on MissingPluginException {
       _lastSurface = null;
       _lastFormat = null;
       return NativeGraphStart.unavailable;
+    }
+  }
+
+  NativeGraphStart _readStart(Object? value, VideoFormat? requested) {
+    if (value is Map) {
+      final status = value['status'] as String? ?? 'started';
+      if (status != 'started') {
+        _lastSurface = null;
+        _lastFormat = null;
+        return status == 'failed'
+            ? NativeGraphStart.failed
+            : NativeGraphStart.unavailable;
+      }
+      final handle = _readInt(value['textureId']) ?? _readInt(value['handle']);
+      final width = _readInt(value['width']);
+      final height = _readInt(value['height']);
+      _lastSurface = handle == null
+          ? null
+          : VideoSurface(handle: handle, width: width, height: height);
+      final frameRate = _readInt(value['frameRate']);
+      _lastFormat = width != null && height != null
+          ? VideoFormat(
+              width: width,
+              height: height,
+              frameRate: frameRate ?? 30,
+            )
+          : requested ?? VideoFormat.defaultFormat;
+      return NativeGraphStart.started;
+    }
+    _lastSurface = null;
+    _lastFormat = null;
+    return NativeGraphStart.unavailable;
+  }
+
+  /// Debug builds only: `kDebugMode` is a compile-time constant, so a release
+  /// or profile AOT build drops this method and its channel names.
+  @override
+  Future<NativeGraphStart> startInjected({
+    required VideoFormat format,
+    bool enabled = true,
+    bool muted = false,
+  }) async {
+    if (!kDebugMode) {
+      return NativeGraphStart.unavailable;
+    }
+    try {
+      final value = await _methods
+          .invokeMethod<Object?>('startInjectedCameraNative', {
+            'width': format.width,
+            'height': format.height,
+            'frameRate': format.frameRate,
+            'enabled': enabled,
+            'muted': muted,
+          });
+      return _readStart(value, format);
+    } on MissingPluginException {
+      _lastSurface = null;
+      _lastFormat = null;
+      return NativeGraphStart.unavailable;
+    }
+  }
+
+  @override
+  Future<bool> pushInjectedFrame(Uint8List rgba, int width, int height) async {
+    if (!kDebugMode) {
+      return false;
+    }
+    try {
+      return await _methods.invokeMethod<bool>('pushInjectedFrameNative', {
+            'kind': 'camera',
+            'width': width,
+            'height': height,
+            'rgba': rgba,
+          }) ==
+          true;
+    } on MissingPluginException {
+      return false;
     }
   }
 

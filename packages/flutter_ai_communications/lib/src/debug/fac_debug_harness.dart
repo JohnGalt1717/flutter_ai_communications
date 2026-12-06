@@ -14,7 +14,9 @@ import 'fac_debug_options.dart';
 import 'fac_endpoint_override.dart';
 import 'inject_files.dart';
 import 'injected_capture_source.dart';
+import 'injected_video_source.dart';
 import 'playback_tap.dart';
+import 'video_frames.dart';
 import 'wav_pcm.dart';
 
 /// One VM service extension handler.
@@ -36,6 +38,28 @@ final class FacDebugHandle {
   /// The injected microphone's frames. Push PCM with [inject].
   final InjectedCaptureSource source;
 
+  /// The injected camera's frames. Hold one with [injectCamera].
+  InjectedVideoSource get cameraSource => _platform.cameraSource;
+
+  /// The injected screen's frames. Hold one with [injectScreen].
+  InjectedVideoSource get screenSource => _platform.screenSource;
+
+  /// Holds [rgba] (`width * height * 4` bytes) as the injected camera's frame.
+  /// It shows from the next tick of a running injected camera path, scaled to
+  /// the path's size.
+  FacVideoInjectResult injectCamera(
+    Uint8List rgba, {
+    required int width,
+    required int height,
+  }) => _platform.cameraSource.setRgba(rgba, width: width, height: height);
+
+  /// Holds [rgba] as the injected screen's frame. See [injectCamera].
+  FacVideoInjectResult injectScreen(
+    Uint8List rgba, {
+    required int width,
+    required int height,
+  }) => _platform.screenSource.setRgba(rgba, width: width, height: height);
+
   /// The record of the bytes the Session played.
   final PlaybackTap playback;
 
@@ -55,11 +79,19 @@ final class FacDebugHandle {
 
   /// Whether the running Session is on the injected Endpoints, no native graph.
   bool get isVirtualSession => _platform.isVirtualSession;
+
+  /// Whether the adapter can run an injected [kind] path. False in every
+  /// release build and on an adapter with no injected path.
+  bool supportsVideo(InjectedVideoKind kind) =>
+      _platform.supportsInjectedVideo(kind);
 }
 
 /// The Debug harness (ADR-0035): puts the injected microphone and the silent
-/// output in the Endpoint catalog of a Communications manager, and opens
-/// `ext.fac.inject`, `ext.fac.playback`, `ext.fac.override` and `ext.fac.info`.
+/// output in the Endpoint catalog of a Communications manager, the injected
+/// camera in its Camera catalog and the injected screen in its Screen source
+/// catalog, and opens `ext.fac.inject`, `ext.fac.injectCamera`,
+/// `ext.fac.injectScreen`, `ext.fac.playback`, `ext.fac.override` and
+/// `ext.fac.info`.
 ///
 /// Call it from one place, under `kDebugMode`, on one line:
 ///
@@ -71,6 +103,12 @@ final class FacDebugHandle {
 abstract final class FacDebugHarness {
   /// The extension that queues PCM behind the Capture stream.
   static const injectExtension = 'ext.fac.inject';
+
+  /// The extension that sets the injected camera's frame.
+  static const injectCameraExtension = 'ext.fac.injectCamera';
+
+  /// The extension that sets the injected screen's frame.
+  static const injectScreenExtension = 'ext.fac.injectScreen';
 
   /// The extension that reads the bytes the Session played.
   static const playbackExtension = 'ext.fac.playback';
@@ -122,6 +160,8 @@ abstract final class FacDebugHarness {
     required FacExtensionRegistrar register,
     FacDebugOptions options = const FacDebugOptions(),
     InjectedCaptureSource? source,
+    InjectedVideoSource? cameraSource,
+    InjectedVideoSource? screenSource,
     Duration Function()? clock,
   }) {
     // kDebugMode first: outside a debug build nothing here is reachable, even
@@ -154,6 +194,12 @@ abstract final class FacDebugHarness {
         renderName: options.renderName,
         initialOverride: options.override,
         tapRealSessions: options.tapRealSessions,
+        cameraSource: cameraSource,
+        screenSource: screenSource,
+        cameraName: options.cameraName,
+        screenName: options.screenName,
+        cameraFormat: options.effectiveCameraFormat,
+        screenFormat: options.effectiveScreenFormat,
       ),
     );
     if (!decorated) {
@@ -167,6 +213,8 @@ abstract final class FacDebugHarness {
     _handle = handle;
     final extensions = _Extensions(manager, handle, options, clock);
     register(injectExtension, extensions.inject);
+    register(injectCameraExtension, extensions.injectCamera);
+    register(injectScreenExtension, extensions.injectScreen);
     register(playbackExtension, extensions.readPlayback);
     register(overrideExtension, extensions.setOverride);
     register(infoExtension, extensions.info);
@@ -193,6 +241,8 @@ abstract final class FacDebugHarness {
     }
     handle.source.dispose();
     handle.playback.dispose();
+    handle.cameraSource.dispose();
+    handle.screenSource.dispose();
     unawaited(handle._platform.dispose());
     _manager = null;
     _handle = null;
@@ -245,8 +295,23 @@ final class _Extensions {
 
   static final Logger _log = Logger('fac.debug');
   static const _injectParams = {'file', 'data', 'kind'};
+  static const _injectVideoParams = {
+    'file',
+    'data',
+    'kind',
+    'width',
+    'height',
+    'clear',
+  };
   static const _playbackParams = {'offset', 'max', 'clear'};
-  static const _overrideParams = {'capture', 'render', 'virtualOnly', 'clear'};
+  static const _overrideParams = {
+    'capture',
+    'render',
+    'virtualOnly',
+    'injectedCamera',
+    'injectedScreen',
+    'clear',
+  };
   static const _maxNameLength = 128;
 
   /// The VM service adds `isolateId` to every extension call. It is the only
@@ -301,6 +366,16 @@ final class _Extensions {
       'fileInjection': _options.injectDirectory != null,
       'maxInlineBytes': _maxInline,
       'maxFileBytes': _maxFile,
+      'virtualCameraId': FacDebugEndpoints.cameraId,
+      'virtualScreenId': FacDebugEndpoints.screenId,
+      'cameraPath': _handle.cameraSource.path?.toString(),
+      'screenPath': _handle.screenSource.path?.toString(),
+      'cameraFramesPushed': _handle.cameraSource.framesPushed,
+      'screenFramesPushed': _handle.screenSource.framesPushed,
+      'cameraFrameHeld': _handle.cameraSource.heldSize != null,
+      'screenFrameHeld': _handle.screenSource.heldSize != null,
+      'maxFrameWidth': hardMaxFrameWidth,
+      'maxFrameHeight': hardMaxFrameHeight,
       'virtualCaptureId': FacDebugEndpoints.captureId,
       'virtualRenderId': FacDebugEndpoints.renderId,
       'playbackFormat': _handle.playback.format?.toString(),
@@ -313,6 +388,8 @@ final class _Extensions {
               'capture': override.capture,
               'render': override.render,
               'virtualOnly': override.virtualOnly,
+              'injectedCamera': override.injectedCamera,
+              'injectedScreen': override.injectedScreen,
             },
     });
   }
@@ -344,16 +421,22 @@ final class _Extensions {
     final capture = params['capture'];
     final render = params['render'];
     final virtualOnly = params['virtualOnly'];
-    if (virtualOnly != null &&
-        virtualOnly != 'true' &&
-        virtualOnly != 'false') {
-      return _refuse('override', 'badParams');
+    final injectedCamera = params['injectedCamera'];
+    final injectedScreen = params['injectedScreen'];
+    for (final flag in [virtualOnly, injectedCamera, injectedScreen]) {
+      if (flag != null && flag != 'true' && flag != 'false') {
+        return _refuse('override', 'badParams');
+      }
     }
     if ((capture?.length ?? 0) > _maxNameLength ||
         (render?.length ?? 0) > _maxNameLength) {
       return _refuse('override', 'tooLarge');
     }
-    if (capture == null && render == null && virtualOnly == null) {
+    if (capture == null &&
+        render == null &&
+        virtualOnly == null &&
+        injectedCamera == null &&
+        injectedScreen == null) {
       return _refuse('override', 'badParams');
     }
     _handle.setOverride(
@@ -361,6 +444,8 @@ final class _Extensions {
         capture: capture,
         render: render,
         virtualOnly: virtualOnly == 'true',
+        injectedCamera: injectedCamera == 'true',
+        injectedScreen: injectedScreen == 'true',
       ),
     );
     _log.info('override set, virtualOnly ${virtualOnly == 'true'}');
@@ -502,6 +587,154 @@ final class _Extensions {
       'queued ${result.queued.inMilliseconds} ms',
     );
     return _result({'ok': true, 'queuedMs': result.queued.inMilliseconds});
+  }
+
+  Future<developer.ServiceExtensionResponse> injectCamera(
+    String method,
+    Map<String, String> params,
+  ) => _injectVideo(
+    'injectCamera',
+    params,
+    _handle.cameraSource,
+    InjectedVideoKind.camera,
+  );
+
+  Future<developer.ServiceExtensionResponse> injectScreen(
+    String method,
+    Map<String, String> params,
+  ) => _injectVideo(
+    'injectScreen',
+    params,
+    _handle.screenSource,
+    InjectedVideoKind.screen,
+  );
+
+  /// Holds one frame for an injected video source: `clear=true`, or a `file`
+  /// (a bare `.png` or `.rgba` name in the injection directory) or inline
+  /// base64 `data` with `kind` `png` or `rgba` (`rgba` also takes `width` and
+  /// `height`). Every size is checked before anything is decoded or held.
+  Future<developer.ServiceExtensionResponse> _injectVideo(
+    String what,
+    Map<String, String> params,
+    InjectedVideoSource source,
+    InjectedVideoKind kind,
+  ) async {
+    if (!_attached) {
+      return _fail('notInstalled');
+    }
+    params = _own(params);
+    if (!_allowCall()) {
+      return _refuse(what, 'rateLimited');
+    }
+    if (params.keys.any((key) => !_injectVideoParams.contains(key))) {
+      return _refuse(what, 'badParams');
+    }
+    if (!_handle.supportsVideo(kind)) {
+      return _refuse(what, 'unsupported');
+    }
+    if (params['clear'] == 'true') {
+      if (params.length != 1) {
+        return _refuse(what, 'badParams');
+      }
+      source.clearFrame();
+      return _result({'ok': true, 'cleared': true});
+    }
+    if (params.containsKey('clear')) {
+      return _refuse(what, 'badParams');
+    }
+    final file = params['file'];
+    final data = params['data'];
+    // A file's kind is its name; a raw `.rgba` file still needs its size.
+    if ((file == null) == (data == null) ||
+        (file != null && params.containsKey('kind'))) {
+      return _refuse(what, 'badParams');
+    }
+    final Uint8List bytes;
+    final String frameKind;
+    if (data != null) {
+      frameKind = params['kind'] ?? 'png';
+      if (frameKind != 'png' && frameKind != 'rgba') {
+        return _refuse(what, 'badParams');
+      }
+      if (data.length > (_maxInline + 2) ~/ 3 * 4) {
+        return _refuse(what, 'tooLarge');
+      }
+      try {
+        bytes = base64.decode(data);
+      } on FormatException {
+        return _refuse(what, 'badBase64');
+      }
+      if (bytes.length > _maxInline) {
+        return _refuse(what, 'tooLarge');
+      }
+    } else {
+      final directory = _options.injectDirectory;
+      if (directory == null) {
+        return _refuse(what, 'fileInjectionOff');
+      }
+      final lower = file!.toLowerCase();
+      if (lower.endsWith('.png')) {
+        frameKind = 'png';
+      } else if (lower.endsWith('.rgba')) {
+        frameKind = 'rgba';
+      } else {
+        return _refuse(what, 'badName');
+      }
+      final read = await readInjectFile(
+        directory: directory,
+        name: file,
+        maxBytes: _maxFile,
+      );
+      final code = read.code;
+      if (code != null || read.bytes == null) {
+        return _refuse(what, code ?? 'unreadable');
+      }
+      bytes = read.bytes!;
+    }
+
+    final FacDecodedFrame frame;
+    if (frameKind == 'png') {
+      if (params.containsKey('width') || params.containsKey('height')) {
+        return _refuse(what, 'badParams');
+      }
+      final decoded = await facDecodePng(bytes);
+      if (decoded.frame == null) {
+        return _refuse(what, decoded.code ?? 'badImage');
+      }
+      frame = decoded.frame!;
+    } else {
+      final width = int.tryParse(params['width'] ?? '');
+      final height = int.tryParse(params['height'] ?? '');
+      if (width == null || height == null || width < 1 || height < 1) {
+        return _refuse(what, 'badParams');
+      }
+      if (width > hardMaxFrameWidth || height > hardMaxFrameHeight) {
+        return _refuse(what, 'dimensionsTooLarge');
+      }
+      if (bytes.length != width * height * 4) {
+        return _refuse(what, 'malformed');
+      }
+      frame = FacDecodedFrame(bytes, width, height);
+    }
+    // The attached check again: the decode awaited.
+    if (!_attached) {
+      return _fail('notInstalled');
+    }
+    final result = source.setRgba(
+      frame.rgba,
+      width: frame.width,
+      height: frame.height,
+    );
+    if (!result.accepted) {
+      return _refuse(what, result.outcome.name);
+    }
+    _log.info('$what accepted ${frame.width}x${frame.height}');
+    return _result({
+      'ok': true,
+      'width': frame.width,
+      'height': frame.height,
+      'live': source.isActive,
+    });
   }
 
   developer.ServiceExtensionResponse _refuse(String what, String code) {

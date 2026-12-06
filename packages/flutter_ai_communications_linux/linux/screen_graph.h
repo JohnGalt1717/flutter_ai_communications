@@ -39,6 +39,13 @@ class ScreenGraph {
   gboolean CopyPreviewPixels(const std::string& id, const uint8_t** buffer,
                              uint32_t* width, uint32_t* height, GError** error);
   FlValue* PortalStartedMap();
+#ifndef NDEBUG
+  // Debug builds only (the Debug harness, ADR-0035): the screen path runs with
+  // no display behind it. No X11 display is opened, no portal asked, no
+  // PipeWire stream connected and no Share frame drawn.
+  FlValue* StartInjected(int width, int height, int frame_rate);
+  bool PushInjected(const uint8_t* rgba, int width, int height);
+#endif
   void SetMarksAllowed(bool allowed);
   void RefreshTexture();
   struct PortalState;
@@ -100,6 +107,9 @@ class ScreenGraph {
   std::vector<uint8_t> front_;
   std::vector<uint8_t> staging_;
   std::vector<uint8_t> published_;
+  // What CopyPixels hands to the texture upload: a copy of front_, so a push or
+  // a resize of front_ cannot change the bytes being uploaded.
+  std::vector<uint8_t> upload_;
   int published_width_ = 0;
   int published_height_ = 0;
   int staging_width_ = 0;
@@ -112,6 +122,9 @@ class ScreenGraph {
   std::atomic<bool> pw_mark_pending_{false};
   std::atomic<uint64_t> texture_epoch_{0};
   std::atomic<bool> marks_allowed_{true};
+#ifndef NDEBUG
+  std::atomic<bool> injected_{false};
+#endif
   std::thread capture_thread_;
   std::thread portal_thread_;
   std::shared_ptr<PortalState> portal_state_;

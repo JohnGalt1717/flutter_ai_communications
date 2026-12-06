@@ -285,6 +285,46 @@ static void HandleMethodCall(FlMethodChannel* channel,
   } else if (strcmp(method, "setScreenCursorNative") == 0) {
     self->screen->SetCursor(ReadBool(args, "cursor", true));
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+#ifndef NDEBUG
+    // The Debug harness (ADR-0035). Compiled only into a Debug build of the
+    // plugin: a profile or release build has no handler for these names.
+  } else if (strcmp(method, "startInjectedCameraNative") == 0) {
+    g_autoptr(FlValue) value = self->camera->StartInjected(
+        static_cast<int>(ReadInt(args, "width", 0)),
+        static_cast<int>(ReadInt(args, "height", 0)),
+        static_cast<int>(ReadInt(args, "frameRate", 10)),
+        ReadBool(args, "enabled", true), ReadBool(args, "muted", false));
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(value));
+  } else if (strcmp(method, "startInjectedScreenNative") == 0) {
+    g_autoptr(FlValue) value = self->screen->StartInjected(
+        static_cast<int>(ReadInt(args, "width", 0)),
+        static_cast<int>(ReadInt(args, "height", 0)),
+        static_cast<int>(ReadInt(args, "frameRate", 5)));
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(value));
+  } else if (strcmp(method, "pushInjectedFrameNative") == 0) {
+    const int width = static_cast<int>(ReadInt(args, "width", 0));
+    const int height = static_cast<int>(ReadInt(args, "height", 0));
+    FlValue* bytes = args != nullptr &&
+                             fl_value_get_type(args) == FL_VALUE_TYPE_MAP
+                         ? fl_value_lookup_string(args, "rgba")
+                         : nullptr;
+    bool took = false;
+    if (bytes != nullptr &&
+        fl_value_get_type(bytes) == FL_VALUE_TYPE_UINT8_LIST && width >= 1 &&
+        height >= 1 && width <= 1920 && height <= 1080 &&
+        fl_value_get_length(bytes) ==
+            static_cast<size_t>(width) * static_cast<size_t>(height) * 4) {
+      const std::string kind = ReadString(args, "kind");
+      const uint8_t* data = fl_value_get_uint8_list(bytes);
+      if (kind == "camera") {
+        took = self->camera->PushInjected(data, width, height);
+      } else if (kind == "screen") {
+        took = self->screen->PushInjected(data, width, height);
+      }
+    }
+    g_autoptr(FlValue) value = fl_value_new_bool(took);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(value));
+#endif  // NDEBUG
   } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   }

@@ -694,6 +694,10 @@ FlValue* CameraGraph::Start(const std::string& camera_id,
                              fl_value_new_string("unavailable"));
     return result;
   }
+#ifndef NDEBUG
+  // A device start replaces the injected graph.
+  injected_.store(false);
+#endif
   EnsureTexture();
   if (texture_id_ < 0) {
     fl_value_set_string_take(result, "status", fl_value_new_string("failed"));
@@ -753,6 +757,9 @@ FlValue* CameraGraph::Start(const std::string& camera_id,
 void CameraGraph::Stop() {
   lifecycle_epoch_.fetch_add(1);
   std::lock_guard<std::recursive_mutex> lifecycle(lifecycle_);
+#ifndef NDEBUG
+  injected_.store(false);
+#endif
   StopCapture();
 }
 
@@ -794,6 +801,12 @@ void CameraGraph::SetEnabled(bool enabled) {
     RequestTextureMark();
     return;
   }
+#ifndef NDEBUG
+  if (injected_.load()) {
+    // Camera on again: the injected path has no device to reopen.
+    return;
+  }
+#endif
   StartCapture(camera_id_, request_width_, request_height_,
                request_frame_rate_);
 }
@@ -903,6 +916,11 @@ bool CameraGraph::StartCapture(const std::string& camera_id,
                                int width,
                                int height,
                                int frame_rate) {
+#ifndef NDEBUG
+  if (injected_.load()) {
+    return false;
+  }
+#endif
   StopCapture();
   std::string path = camera_id;
   if (path.empty()) {
@@ -1287,3 +1305,106 @@ gboolean CameraGraph::CopyPixels(const uint8_t** buffer,
   *height = static_cast<uint32_t>(height_);
   return TRUE;
 }
+
+#ifndef NDEBUG
+FlValue* CameraGraph::StartInjected(int width,
+                                    int height,
+                                    int frame_rate,
+                                    bool enabled,
+                                    bool muted) {
+  // Cancel a device Start already queued on a worker thread (it captured the
+  // epoch before this call), as Stop() does: it must not run after this and
+  // clear the injected flag, then open a device.
+  lifecycle_epoch_.fetch_add(1);
+  std::lock_guard<std::recursive_mutex> lifecycle(lifecycle_);
+  FlValue* result = fl_value_new_map();
+  // Whatever ran before (a device, an older injected path) stops first. The
+  // flag goes up before anything else so no later call can reopen a device.
+  injected_.store(true);
+  StopCapture();
+  EnsureTexture();
+  if (texture_id_ < 0 || width < 1 || height < 1 || width > 1920 ||
+      height > 1080) {
+    injected_.store(false);
+    fl_value_set_string_take(result, "status",
+                             fl_value_new_string(texture_id_ < 0
+                                                     ? "failed"
+                                                     : "unavailable"));
+    return result;
+  }
+  request_width_ = width;
+  request_height_ = height;
+  request_frame_rate_ = frame_rate > 0 ? frame_rate : 10;
+  frame_rate_ = request_frame_rate_;
+  camera_id_.clear();
+  enabled_.store(enabled);
+  {
+    std::lock_guard<std::mutex> mute(mute_mu_);
+    muted_.store(muted);
+    mute_revision_.fetch_add(1);
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    width_ = width;
+    height_ = height;
+    FillBlackLocked();
+  }
+  frame_count_.store(0);
+  live_frames_.store(0);
+  RequestTextureMark();
+  fl_value_set_string_take(result, "status", fl_value_new_string("started"));
+  fl_value_set_string_take(result, "textureId", fl_value_new_int(texture_id_));
+  fl_value_set_string_take(result, "width", fl_value_new_int(width_));
+  fl_value_set_string_take(result, "height", fl_value_new_int(height_));
+  fl_value_set_string_take(result, "frameRate", fl_value_new_int(frame_rate_));
+  return result;
+}
+
+bool CameraGraph::PushInjected(const uint8_t* rgba, int width, int height) {
+  if (!injected_.load() || rgba == nullptr || width < 1 || height < 1) {
+    return false;
+  }
+  const size_t bytes = static_cast<size_t>(width) * height * 4;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (width != width_ || height != height_) {
+      return false;
+    }
+  }
+  frame_count_.fetch_add(1);
+  if (muted_.load() || !enabled_.load()) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    FillBlackLocked();
+    RequestTextureMark();
+    return true;
+  }
+  std::vector<uint8_t> frame(rgba, rgba + bytes);
+  for (size_t i = 3; i < bytes; i += 4) {
+    frame[i] = 255;
+  }
+  // The same Video processor a device frame takes, before the texture. It runs
+  // here, on the platform thread, per pushed frame: the cost is bounded by the
+  // debug-only frame cap (1920x1080) and rate (30 fps) the harness enforces.
+  processor_.Process(frame.data(), width, height);
+  bool live = false;
+  for (size_t i = 0; i + 3 < bytes; i += 64) {
+    if (frame[i] > 8 || frame[i + 1] > 8 || frame[i + 2] > 8) {
+      live = true;
+      break;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (muted_.load() || !enabled_.load()) {
+      FillBlackLocked();
+    } else if (width == width_ && height == height_) {
+      front_.swap(frame);
+      if (live) {
+        live_frames_.fetch_add(1);
+      }
+    }
+  }
+  RequestTextureMark();
+  return true;
+}
+#endif  // NDEBUG

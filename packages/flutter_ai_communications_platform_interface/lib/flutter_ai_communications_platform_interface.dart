@@ -6,6 +6,7 @@ export 'src/capture_source.dart';
 export 'src/endpoint_catalog_replay.dart';
 export 'src/endpoint_override.dart';
 export 'src/flutter_ai_communications_platform.dart';
+export 'src/injected_video.dart';
 export 'src/isolation.dart';
 export 'src/method_channel_communications_platform.dart';
 export 'src/microphone_permission.dart';

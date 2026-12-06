@@ -618,7 +618,7 @@ final class Session {
       return const ScreenShareBlocked();
     }
     try {
-      final permission = await _platform.requestScreenPermission();
+      final permission = await _platform.requestScreenPermissionFor(sourceId);
       if (permission == ScreenPermission.denied) {
         await _clearScreenSend(reason: 'denied');
         return const ScreenShareDenied();
@@ -762,7 +762,10 @@ final class Session {
     if (_stopped) {
       return;
     }
-    final permission = await _platform.requestCameraPermission();
+    final permission = await _platform.requestCameraPermissionFor(
+      cameraId: cameraId ?? _cameraId,
+      preference: cameraPreference,
+    );
     if (permission != CameraPermission.granted) {
       _videoUnavailableReason = permission.name;
       _publishStatus(const SessionStatus.videoNotRunning());

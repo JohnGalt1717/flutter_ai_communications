@@ -94,14 +94,20 @@ human rows: `.agents/workflows/interactive-ios-macos.md`.
 
 ## Debug harness (ADR-0035)
 
-Debug builds only. The example installs it with `if (kDebugMode) FacDebugHarness.install(manager, options: ...)`. It adds the injected microphone and silent output to the Endpoint catalog (`fac-debug-injected-in` and `-out`) and opens four VM service extensions, reachable through `flutter_agent_lens` (`connection`):
+Debug builds only. The example installs it with `if (kDebugMode) FacDebugHarness.install(manager, options: ...)`. It adds the injected microphone and silent output to the Endpoint catalog (`fac-debug-injected-in` and `-out`), the injected camera to the Camera catalog (`fac-debug-injected-camera`) and the injected screen to the Screen source catalog (`fac-debug-injected-screen`), where the adapter supports them (Linux and the fake today), and opens six VM service extensions, reachable through `flutter_agent_lens` (`connection`):
 
 | Extension | Does |
 | --- | --- |
 | `ext.fac.info` | State: Session, virtual or real, queue, playback record size, override. |
 | `ext.fac.inject` | `data=<base64 PCM>` (optionally `kind=wav`) or `file=<name.wav\|name.pcm>` in the configured directory. |
+| `ext.fac.injectCamera` | `data=<base64 PNG>` (or `kind=rgba width=<n> height=<n>`) or `file=<name.png\|name.rgba>` in the configured directory: the injected camera's frame. `clear=true` goes back to the counter test pattern. |
+| `ext.fac.injectScreen` | The same for the injected screen. |
 | `ext.fac.playback` | `offset=<n> max=<n>` reads what the Session played; `clear=true`. |
-| `ext.fac.override` | `virtualOnly=true`, `capture=<id or name> render=<id or name>`, or `clear=true`. |
+| `ext.fac.override` | `virtualOnly=true`, `capture=<id or name> render=<id or name>`, `injectedCamera=true`, `injectedScreen=true`, or `clear=true`. `injectedScreen=true` makes a screen share on a real host capture nothing real. |
+
+A screen pick that includes real sources still captures real thumbnails (and asks the OS for permission) unless the Session is virtual-only or `injectedScreen` is set: choosing the injected screen at the Share step is too late for a pick that already ran. The injected path runs the Video processor on the platform thread, per pushed frame (at most 1920 by 1080, at most 30 fps, debug builds only); keep injected frames small.
+
+The Linux live tests (`linux_pulse_streams_live_test.dart`, `linux_device_watch_live_test.dart`; the AEC and BlueZ ones have their own `FAC_AEC_LIVE`, `FAC_LIVE_BLUEZ`) open real Pulse streams or load Pulse modules on the host. A plain `flutter test` skips them; set `FAC_LIVE_AUDIO=1` to run them (CI does, on its own runner). Do not set it on a shared desk host.
 
 `dart tool/debug_harness_guard.dart source` checks the sources in seconds; `release` and `profile` build the example for Linux in that mode and search the AOT output for `tool/debug_harness_markers.txt`; `canary` needs the debug build. Linux runner check: [`.agents/workflows/debug-harness-linux-check.md`](.agents/workflows/debug-harness-linux-check.md).
 

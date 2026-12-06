@@ -6,6 +6,7 @@ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'camera_permission.dart';
 import 'capture_source.dart';
 import 'endpoint_override.dart';
+import 'injected_video.dart';
 import 'isolation.dart';
 import 'microphone_permission.dart';
 import 'native_graph_start.dart';
@@ -236,6 +237,16 @@ abstract class FlutterAiCommunicationsPlatform extends PlatformInterface {
     );
   }
 
+  /// Requests the camera for one start of [cameraId], or, when it is null, of
+  /// whichever camera [preference] resolves to, and waits for the OS answer.
+  /// Defaults to [requestCameraPermission]; a decorator that serves some
+  /// cameras without the OS (the Debug harness' injected camera, ADR-0035)
+  /// overrides it, so no OS ask and no device probe happens for those.
+  Future<CameraPermission> requestCameraPermissionFor({
+    String? cameraId,
+    CameraPreference preference = const CameraPreference(),
+  }) => requestCameraPermission();
+
   /// Starts the native camera graph. Does not fail the audio Session.
   Future<NativeGraphStart> startCameraNative({
     String? cameraId,
@@ -340,6 +351,13 @@ abstract class FlutterAiCommunicationsPlatform extends PlatformInterface {
   Future<ScreenPermission> requestScreenPermission() async =>
       ScreenPermission.denied;
 
+  /// Requests screen recording for one start of [sourceId] and waits for the
+  /// OS answer. Defaults to [requestScreenPermission]; a decorator that serves
+  /// some sources without the OS (the Debug harness' injected source,
+  /// ADR-0035) overrides it, so no sheet opens for those.
+  Future<ScreenPermission> requestScreenPermissionFor(String sourceId) =>
+      requestScreenPermission();
+
   /// Opens Screen pick thumbs. Does not send.
   Future<NativeGraphStart> beginScreenPickNative() async =>
       NativeGraphStart.unavailable;
@@ -387,4 +405,39 @@ abstract class FlutterAiCommunicationsPlatform extends PlatformInterface {
 
   /// Why the last screen start did not run, if known.
   String? get lastScreenUnavailableReason => null;
+
+  /// The Production video paths this adapter can feed from injected frames
+  /// instead of a device (ADR-0035). Empty by default and in every release
+  /// build: an injected path is a debug-build capability of the adapter.
+  Set<InjectedVideoKind> get injectedVideoKinds => const {};
+
+  /// Starts the [kind] Production video path with no device behind it: the
+  /// camera graph opens no camera, the screen graph captures no display and
+  /// asks no OS permission. Frames arrive through
+  /// [pushInjectedVideoFrameNative] and then run through the same Video
+  /// processor, Video surface, still grab and native consumers as device
+  /// frames. After [NativeGraphStart.started], [lastVideoSurface] and
+  /// [lastNativeVideoFormat] (camera) or [lastScreenSurface] and
+  /// [lastScreenNativeFormat] (screen) describe the path. Stop is
+  /// [stopCameraNative] or [stopScreenShareNative], as for a device.
+  ///
+  /// Only the Debug harness calls this, on the adapter it decorates. Defaults
+  /// to [NativeGraphStart.unavailable].
+  Future<NativeGraphStart> startInjectedVideoNative(
+    InjectedVideoKind kind, {
+    required VideoFormat format,
+    bool enabled = true,
+    bool muted = false,
+  }) async => NativeGraphStart.unavailable;
+
+  /// Delivers one injected frame to the running [kind] path: [rgba] is
+  /// `width * height * 4` bytes, row-major, at the size the path started at.
+  /// Returns whether the path took it (false when no injected [kind] path is
+  /// running or the size differs). Defaults to false.
+  Future<bool> pushInjectedVideoFrameNative(
+    InjectedVideoKind kind, {
+    required Uint8List rgba,
+    required int width,
+    required int height,
+  }) async => false;
 }

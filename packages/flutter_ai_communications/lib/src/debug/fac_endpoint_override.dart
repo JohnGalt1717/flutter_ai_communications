@@ -10,6 +10,10 @@ import 'debug_endpoints.dart';
 /// name (the first listed wins). A side left null is the saved ranking's,
 /// except under [virtualOnly].
 ///
+/// [injectedCamera] and [injectedScreen] select the injected camera or screen
+/// as the only one, for a Session that is otherwise real (a real microphone, a
+/// real camera that is not asked for): nothing real is captured on that side.
+///
 /// [virtualOnly] fails closed: only the two injected Endpoints exist for the
 /// Session, so nothing real is opened. The real catalog is hidden, the saved
 /// ranking cannot reach it, and a start that cannot be met by the injected
@@ -23,13 +27,17 @@ final class FacEndpointOverride implements EndpointOverride {
     this.capture,
     this.render,
     this.virtualOnly = false,
+    this.injectedCamera = false,
+    this.injectedScreen = false,
   });
 
   /// The injected microphone and silent output, and nothing real.
   const FacEndpointOverride.virtualOnly()
     : capture = null,
       render = null,
-      virtualOnly = true;
+      virtualOnly = true,
+      injectedCamera = false,
+      injectedScreen = false;
 
   /// Capture Endpoint id or exact name, or null.
   final String? capture;
@@ -39,6 +47,17 @@ final class FacEndpointOverride implements EndpointOverride {
 
   /// Whether nothing but the injected Endpoints may be opened.
   final bool virtualOnly;
+
+  /// Whether the injected camera is the only camera: the Camera catalog lists
+  /// it alone and no real camera is asked for, started or picked, with or
+  /// without [virtualOnly]. Audio is untouched.
+  final bool injectedCamera;
+
+  /// Whether the injected screen is the only screen source: the Screen source
+  /// catalog lists it alone, and Screen pick, a screen preview, a still and a
+  /// share ask the OS for nothing and capture no display, with or without
+  /// [virtualOnly]. Audio is untouched.
+  final bool injectedScreen;
 
   @override
   EndpointPick pick(

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show kDebugMode, listEquals;
 import 'package:flutter_ai_communications_platform_interface/flutter_ai_communications_platform_interface.dart';
 import 'package:flutter_ai_communications_shared/flutter_ai_communications_shared.dart';
 import 'package:logging/logging.dart';
@@ -386,4 +386,55 @@ final class FlutterAiCommunicationsLinux
 
   @override
   String? get lastScreenUnavailableReason => _screen.lastUnavailableReason;
+
+  // The injected video seam (ADR-0035). A debug build of the native graph
+  // only: the kinds are empty, and the start and push refuse, everywhere else.
+  @override
+  Set<InjectedVideoKind> get injectedVideoKinds => kDebugMode
+      ? const {InjectedVideoKind.camera, InjectedVideoKind.screen}
+      : const {};
+
+  @override
+  Future<NativeGraphStart> startInjectedVideoNative(
+    InjectedVideoKind kind, {
+    required VideoFormat format,
+    bool enabled = true,
+    bool muted = false,
+  }) async {
+    if (!kDebugMode) {
+      return NativeGraphStart.unavailable;
+    }
+    return switch (kind) {
+      InjectedVideoKind.camera => _camera.startInjected(
+        format: format,
+        enabled: enabled,
+        muted: muted,
+      ),
+      InjectedVideoKind.screen => _screen.startInjected(format: format),
+    };
+  }
+
+  @override
+  Future<bool> pushInjectedVideoFrameNative(
+    InjectedVideoKind kind, {
+    required Uint8List rgba,
+    required int width,
+    required int height,
+  }) async {
+    if (!kDebugMode) {
+      return false;
+    }
+    return switch (kind) {
+      InjectedVideoKind.camera => _camera.pushInjectedFrame(
+        rgba,
+        width,
+        height,
+      ),
+      InjectedVideoKind.screen => _screen.pushInjectedFrame(
+        rgba,
+        width,
+        height,
+      ),
+    };
+  }
 }

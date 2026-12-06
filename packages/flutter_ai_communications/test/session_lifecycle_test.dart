@@ -19,7 +19,10 @@ void main() {
     platform = FakeCommunicationsPlatform();
     coverage = DefaultCoverageSource();
     FlutterAiCommunicationsPlatform.instance = platform;
-    manager = CommunicationsManager(platform: platform, coverageSource: coverage);
+    manager = CommunicationsManager(
+      platform: platform,
+      coverageSource: coverage,
+    );
   });
 
   tearDown(() async {

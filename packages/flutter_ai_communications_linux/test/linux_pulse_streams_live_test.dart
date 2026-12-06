@@ -157,13 +157,17 @@ Uint8List _tone(int frame) {
   return bytes;
 }
 
+/// Live tests open real capture and playback streams on the host's Pulse
+/// daemon. A plain `flutter test` and CI never do unless `FAC_LIVE_AUDIO=1`.
+final bool _live = Platform.environment['FAC_LIVE_AUDIO'] == '1';
+
 void main() {
   late bool reachable;
   late _PulseEvents events;
   late List<Endpoint> catalog;
 
   setUpAll(() async {
-    reachable = await _pulseReachable();
+    reachable = _live && await _pulseReachable();
     if (reachable) {
       events = await _PulseEvents.start();
       final probe = PulseAudioBackend();

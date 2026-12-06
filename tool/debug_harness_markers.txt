@@ -30,3 +30,23 @@ fac.debug
 isSafeInjectName
 _NoCaptureSource
 _Extensions
+ext.fac.injectCamera
+ext.fac.injectScreen
+InjectedVideoSource
+FacVideoInjectOutcome
+FacVideoInjectResult
+FacVideoPush
+FacDecodedFrame
+fac-debug-injected-camera
+fac-debug-injected-screen
+facPngSize
+facDecodePng
+facScaleRgba
+facTestPatternRgba
+facReadPatternCounter
+# The injected video seam in the adapters (ADR-0035): the Linux Dart adapter holds these behind
+# `if (!kDebugMode)` and the native plugin behind `#ifndef NDEBUG`, so a release or profile AOT
+# build must not hold them either.
+startInjectedCameraNative
+startInjectedScreenNative
+pushInjectedFrameNative
