@@ -26,11 +26,19 @@ void main() {
     store = HostPreferenceStore();
   });
 
+  // A failed expectation leaves the widget-test fake-async zone with work
+  // still queued. Cleanup that waits on it would never finish and `flutter
+  // test` would hang instead of reporting the failure, so each step is
+  // bounded.
+  Future<void> bounded(Future<void>? step) async {
+    await step?.timeout(const Duration(seconds: 2), onTimeout: () {});
+  }
+
   tearDown(() async {
-    await manager.cameraPreview?.stop();
-    await manager.session?.stop();
+    await bounded(manager.cameraPreview?.stop());
+    await bounded(manager.session?.stop());
     Session.teardownTimeout = const Duration(seconds: 2);
-    await platform.dispose();
+    await bounded(platform.dispose());
     FlutterAiCommunicationsPlatform.debugReset();
   });
 
