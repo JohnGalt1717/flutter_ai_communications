@@ -40,13 +40,19 @@ Future<void> _settle(StreamIterator<void> changes) async {
 }
 
 /// Live tests touch the host's real Pulse daemon (they load modules and open
-/// streams). A plain `flutter test` and CI never do unless `FAC_LIVE_AUDIO=1`.
+/// streams). They run only when the opt-in `FAC_LIVE_AUDIO=1` is set (a plain
+/// `flutter test` leaves it unset); CI's macOS runner sets it and has no Pulse
+/// server, so there every one skips.
 final bool _live = Platform.environment['FAC_LIVE_AUDIO'] == '1';
+
+/// Why a live test skips: the unset opt-in, or (set) what the host lacks.
+String _why(String whenLive) =>
+    _live ? whenLive : 'the opt-in variable FAC_LIVE_AUDIO=1 is not set';
 
 void main() {
   test('the watch reports a real Pulse sink being added and removed', () async {
     if (!_live || !await _tool('pactl', ['info'])) {
-      markTestSkipped('no reachable Pulse server');
+      markTestSkipped(_why('no reachable Pulse server'));
       return;
     }
     final backend = PulseAudioBackend();
@@ -78,6 +84,7 @@ void main() {
 
   test('the watch survives the daemon going away and coming back', () async {
     if (!await _tool('pulseaudio', ['--version'])) {
+      // Not behind the opt-in: it runs its own daemon on its own socket.
       markTestSkipped('no pulseaudio binary for an isolated daemon');
       return;
     }

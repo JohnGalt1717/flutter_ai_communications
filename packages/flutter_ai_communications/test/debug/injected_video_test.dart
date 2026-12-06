@@ -810,6 +810,52 @@ void main() {
       },
     );
 
+    test(
+      'by saved preference when it is not the first enabled entry (#195)',
+      () async {
+        install();
+        manager.bindCameraPreference(
+          const CameraPreference(
+            entries: [
+              CameraPreferenceEntry(id: 'unplugged-cam'),
+              CameraPreferenceEntry(id: FacDebugEndpoints.cameraId),
+            ],
+          ),
+        );
+
+        final started = await manager.start(cameraSend: true);
+
+        expect(
+          (started as StartReady).session.selectedCameraId,
+          FacDebugEndpoints.cameraId,
+        );
+        expect(platform.cameraPermissionRequests, 0);
+        expect(
+          platform.deviceCalls,
+          isNot(contains('requestCameraPermission')),
+        );
+        expect(platform.startCameraCalls, 0);
+      },
+    );
+
+    test('a listed real camera ahead of the injected one still asks', () async {
+      install();
+      manager.bindCameraPreference(
+        const CameraPreference(
+          entries: [
+            CameraPreferenceEntry(id: 'unplugged-cam'),
+            CameraPreferenceEntry(id: 'back'),
+            CameraPreferenceEntry(id: FacDebugEndpoints.cameraId),
+          ],
+        ),
+      );
+
+      await manager.start(cameraSend: true);
+
+      expect(platform.cameraPermissionRequests, 1);
+      expect(platform.startCameraCalls, 1);
+    });
+
     test('a disabled injected entry is not the choice', () async {
       install();
       manager.bindCameraPreference(

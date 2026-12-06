@@ -44,6 +44,8 @@ facDecodePng
 facScaleRgba
 facTestPatternRgba
 facReadPatternCounter
+_preferredInjectedCameraId
+_failClosedScreenIfRaced
 # The injected video seam in the adapters (ADR-0035): the Linux Dart adapter holds these behind
 # `if (!kDebugMode)` and the native plugin behind `#ifndef NDEBUG`, so a release or profile AOT
 # build must not hold them either.
